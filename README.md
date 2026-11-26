@@ -87,7 +87,11 @@ The DLL, its C header, the dynamic loader and the Delphi import unit are in [DLL
 
 ### Python
 
-The Python SDK installs from PyPI with `pip install exewatch-sdk`; its [PyPI page](https://pypi.org/project/exewatch-sdk/) has a quick start and the full reference. This repository has no Python application sample yet.
+| Sample | Description | Details |
+|--------|-------------|---------|
+| [Python Console](Python/) | A console script that sends logs and a timing, with an event filter (`on_before_send`). The key comes from the `EXEWATCH_API_KEY` environment variable. | [README](Python/README.md) |
+
+**Requirements:** Python 3.7+ and `pip install exewatch-sdk`; the [PyPI page](https://pypi.org/project/exewatch-sdk/) has the full reference.
 
 ## API Comparison
 
@@ -107,7 +111,9 @@ The API is intentionally similar across the SDKs:
 
 C++Builder uses the Delphi API. The DLL exposes the same calls as `ew_*` functions, with `OnBeforeSend` in `TEWDLLConfig`.
 
-**Event filter.** The callback sees every event before it is queued and can discard it, change its level, message or tag, or remove keys from its extra data: for example, input errors your users already saw on screen can be sent as warnings, so they stop counting as errors. Delphi and the DLL also have `Disabled`, which keeps the API working while nothing is collected or sent, for debug builds. The [documentation](https://exewatch.com/ui/docs) explains the rules.
+**Event filter.** The callback sees every event before it is queued and can discard it, change its level, message or tag, or remove keys from its extra data. Use it mainly to **not send** what you do not need: every change moves an event away from what your code wrote, which makes it harder for an AI agent working through ExeWatch MCP to trace it back to the source and automate the fix. Delphi and the DLL also have `Disabled`, which keeps the API working while nothing is collected or sent, for debug builds. The [documentation](https://exewatch.com/ui/docs) explains the rules.
+
+These samples show the filter with the same rules (timings pass through, a tag is discarded, the platform's typical noise is discarded, an input error is sent as a warning as the only change, a sensitive key is removed): [Delphi VCL](DelphiVCL/), [C++Builder VCL](CPPBuilderVCL/) (also `Disabled`), [MSVC with the DLL](MSVCWithDLLSDK/) (also `Disabled`), [.NET Console](DotNetConsole/), [JavaScript Browser](JS/), [Python Console](Python/).
 
 ### Specific Scenarios (HowTo)
 
