@@ -54,7 +54,7 @@ uses
   System.Diagnostics;  // For TStopwatch (high-precision timing)
 
 const
-  EXEWATCH_SDK_VERSION = '0.27.0';
+  EXEWATCH_SDK_VERSION = '0.27.1';
   EXEWATCH_API_VERSION = 'v1';  // API version this SDK targets
   {$IF NOT DEFINED(LOCAL_EXEWATCH)}
   EXEWATCH_ENDPOINT = 'https://exewatch.com';
@@ -5314,19 +5314,7 @@ begin
     FShutdownEvent.WaitFor(WaitTime);
 
     if FShutdown then
-    begin
-      // Final persist before shutdown
-      PersistBuffer;
-      PersistMetricBuffer;
-      // Try to send remaining files
-      PendingFiles := GetPendingLogFiles;
-      for LogFile in PendingFiles do
-      begin
-        if not SendToServer(LogFile) then
-          Break;  // Stop if sending fails
-      end;
-      Break;
-    end;
+      Break;  // the final persist and send follow the loop
 
     // Check if it's time to persist buffer
     if MilliSecondsBetween(Now, LastFlushTime) >= FConfig.FlushIntervalMs then
@@ -5363,6 +5351,18 @@ begin
         Break;  // Don't try other files, wait for retry
       end;
     end;
+  end;
+
+  // Final persist and send on shutdown. Here, after the loop, because Shutdown can arrive
+  // anywhere in it: in the middle of a send the loop ended at "if FShutdown then Break"
+  // without passing through the wait, and the logs stayed on disk until the next start.
+  PersistBuffer;
+  PersistMetricBuffer;
+  PendingFiles := GetPendingLogFiles;
+  for LogFile in PendingFiles do
+  begin
+    if not SendToServer(LogFile) then
+      Break;  // Stop if sending fails
   end;
 end;
 

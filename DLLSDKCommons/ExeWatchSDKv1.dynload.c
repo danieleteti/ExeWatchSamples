@@ -24,7 +24,7 @@
    ew_LoadSDK() resolves them with GetProcAddress and only returns EW_OK
    after every required entry point has been found.
 
-   SDK Version: 0.26.0 | ABI Version: 6
+   SDK Version: 0.27.1 | ABI Version: 6
 
    Copyright (c) 2026 - bit Time Professionals
 ***************************************************************************** */

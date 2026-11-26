@@ -46,7 +46,7 @@
    import-library format mismatch (.lib vs .a vs COFF vs OMF) and makes the
    same source compile on every Windows C/C++ toolchain.
 
-   SDK Version: 0.27.0 | ABI Version: 6
+   SDK Version: 0.27.1 | ABI Version: 6
 
    Copyright (c) 2026 - bit Time Professionals
 ***************************************************************************** */
