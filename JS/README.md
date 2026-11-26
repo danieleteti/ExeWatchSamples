@@ -1,6 +1,6 @@
-# ExeWatch — JavaScript Browser Sample
+# ExeWatch JavaScript Browser Sample
 
-A single HTML page that demonstrates ExeWatch logging, timing, and error capture directly in the browser. No build tools required — just open the file.
+A single HTML page that demonstrates ExeWatch logging, timing, and error capture directly in the browser. No build tools required: just open the file.
 
 ## Requirements
 
@@ -9,7 +9,7 @@ A single HTML page that demonstrates ExeWatch logging, timing, and error capture
 
 ## Step-by-step
 
-**Step 1** — Open `index.html` in a text editor and replace `YOUR_API_KEY_HERE` with your browser API key (starts with `ew_web_`, from [exewatch.com](https://exewatch.com)):
+**Step 1.** Open `index.html` in a text editor and replace `YOUR_API_KEY_HERE` with your browser API key (starts with `ew_web_`, from [exewatch.com](https://exewatch.com)):
 
 ```javascript
 window.ewConfig = {
@@ -20,15 +20,15 @@ window.ewConfig = {
 };
 ```
 
-**Step 2** — Open `index.html` in your browser (double-click the file, or use a local server).
+**Step 2.** Open `index.html` in your browser (double-click the file, or use a local server).
 
-**Step 3** — Click the buttons to try each feature: Logging, Timing, Breadcrumbs + Error, User Identity, Tags, Metrics, Event filter.
+**Step 3.** Click the buttons to try each feature: Logging, Timing, Breadcrumbs + Error, User Identity, Tags, Metrics, Event filter.
 
-**Step 4** — Open the ExeWatch dashboard to see your events arrive in real time.
+**Step 4.** Open the ExeWatch dashboard to see your events arrive in real time.
 
 ## How it works
 
-The sample loads the ExeWatch JavaScript SDK from CDN. Set `window.ewConfig` before the SDK script — the global `ew` object is then available immediately:
+The sample loads the ExeWatch JavaScript SDK from CDN. Set `window.ewConfig` before the SDK script, and the global `ew` object is then available immediately:
 
 ```html
 <script>
