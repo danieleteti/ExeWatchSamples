@@ -43,9 +43,55 @@ static void __stdcall on_sdk_error(const wchar_t* msg)
     fwprintf(stderr, L"[ExeWatch] %ls\n", msg ? msg : L"(null)");
 }
 
-int wmain()
+// ---------------------------------------------------------------------------
+// EVENT FILTER (OnBeforeSend), OPTIONAL. Decide what each event becomes.
+//
+// The DLL calls this for every event just before it is queued: logs and
+// timings. Set *accept = FALSE to discard the event; read and change it with
+// the ew_Event_* functions, which work only inside this callback.
+//
+// It runs on the thread that logs, before the minimum level and sampling, so
+// keep it quick and thread-safe: no UI, no I/O. A discarded event is not sent
+// and does not count against the quota.
+//
+// Prefer discarding to rewriting. Every change moves the event away from what
+// your code actually wrote, and that makes it harder for an AI agent, through
+// ExeWatch MCP, to trace the event back to the line that produced it and to
+// automate the fix. Here the only change is rule 3, and it has a reason.
+// ---------------------------------------------------------------------------
+static void __stdcall before_send(EW_EVENT evt, BOOL* accept, void* /*context*/)
 {
-    if (wcscmp(EXEWATCH_API_KEY, L"ew_win_xxxxxx_USE_YOUR_OWN_KEY") == 0)
+    // 1. Timings pass through unchanged: the rules below are meant for logs.
+    if (ew_Event_GetKind(evt) == EW_EVENT_KIND_TIMING)
+        return;
+
+    // 2. A tag whose events you do not want at all: discard them.
+    wchar_t tag[64] = {};
+    if (ew_Event_GetTag(evt, tag, 64) == EW_OK && wcscmp(tag, L"noise") == 0)
+    {
+        *accept = FALSE;
+        return;
+    }
+
+    // 3. The only change: an input error the user already saw on screen is
+    //    not a bug. Keep it, as a warning, so it stops counting as an error in
+    //    alerts and health. This app marks those logs with error_kind=validation.
+    wchar_t kind[32] = {};
+    if (ew_Event_GetExtra(evt, L"error_kind", kind, 32) == EW_OK && wcscmp(kind, L"validation") == 0)
+        ew_Event_SetLevel(evt, EW_LOG_WARNING);
+
+    // 4. A value that must never leave the machine: remove the key.
+    ew_Event_RemoveExtra(evt, L"card_number");
+}
+
+// Run as "main.exe --disabled" to see Config.Disabled: every ew_* call works
+// and does nothing, nothing is written or sent, and no API key is needed.
+// Meant for debug builds that must not report.
+int wmain(int argc, wchar_t* argv[])
+{
+    const bool disabled = (argc > 1 && wcscmp(argv[1], L"--disabled") == 0);
+
+    if (!disabled && wcscmp(EXEWATCH_API_KEY, L"ew_win_xxxxxx_USE_YOUR_OWN_KEY") == 0)
     {
         fwprintf(stderr,
             L"API key not configured.\n"
@@ -73,7 +119,17 @@ int wmain()
     ew_SetOnError(on_sdk_error);
 
     // 2. Initialize with your API key + customer id + app version.
-    rc = ew_Initialize(EXEWATCH_API_KEY, CUSTOMER_ID, APP_VERSION);
+    //    ew_Initialize(EXEWATCH_API_KEY, CUSTOMER_ID, APP_VERSION) is enough;
+    //    the config record is used here for the OPTIONAL event filter and for
+    //    Disabled.
+    TEWDLLConfig config;
+    EWConfigInit(&config);
+    config.ApiKey       = disabled ? NULL : EXEWATCH_API_KEY;
+    config.CustomerId   = CUSTOMER_ID;
+    config.AppVersion   = APP_VERSION;
+    config.Disabled     = disabled ? TRUE : FALSE;
+    config.OnBeforeSend = before_send;
+    rc = ew_InitializeEx(&config);
     if (rc != EW_OK)
     {
         wchar_t err[1024] = {};
@@ -139,7 +195,17 @@ int wmain()
     ew_AddBreadcrumb(EW_BT_CLICK, L"ui", L"Clicked 'Save'", NULL);
     ew_Error(L"Validation failed: missing customer field", L"reports");
 
-    // 8. Make sure everything is shipped before we exit.
+    // 8. Event filter: one event per rule of before_send above.
+    //    An input error the user already saw: sent as a Warning (rule 3).
+    ew_Log(EW_LOG_ERROR, L"Item code not found", L"input", L"{\"error_kind\":\"validation\"}");
+    //    A tag the app does not want at all: discarded, nothing is sent (rule 2).
+    ew_Warning(L"Cache miss on a cold start", L"noise");
+    //    A value that must not leave the machine: sent without card_number (rule 4).
+    ew_Log(EW_LOG_INFO, L"Payment accepted", L"payments",
+           L"{\"order_id\":\"1042\",\"card_number\":\"0000 0000 0000 0000\"}");
+    wprintf(L"Event filter: validation error sent as warning, 'noise' discarded, card_number removed.\n");
+
+    // 9. Make sure everything is shipped before we exit.
     //    ew_WaitForSending(sec) flushes the in-memory buffer to disk and
     //    then blocks until the shipper thread has drained the queue (or the
     //    timeout elapses). Returns the number of events still pending on
@@ -156,6 +222,9 @@ int wmain()
     ew_Shutdown();
     ew_UnloadSDK();
 
-    wprintf(L"Done. Check your dashboard at https://exewatch.com\n");
+    if (disabled)
+        wprintf(L"Done. Disabled: nothing was written or sent.\n");
+    else
+        wprintf(L"Done. Check your dashboard at https://exewatch.com\n");
     return 0;
 }
