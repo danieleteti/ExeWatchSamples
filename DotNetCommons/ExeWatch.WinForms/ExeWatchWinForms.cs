@@ -55,7 +55,7 @@ public static class ExeWatchWinForms
                 if (ex.StackTrace != null)
                     message += $"\n{ExeWatchSdk.ScrubUserPaths(ex.StackTrace)}";
 
-                ExeWatchSdk.Log(LogLevel.Error, message, "exception", extraData);
+                ExeWatchSdk.Log(LogLevel.Error, message, "exception", extraData, ex);
             }
             catch
             {

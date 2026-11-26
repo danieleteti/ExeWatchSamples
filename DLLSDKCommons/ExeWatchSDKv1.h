@@ -46,7 +46,7 @@
    import-library format mismatch (.lib vs .a vs COFF vs OMF) and makes the
    same source compile on every Windows C/C++ toolchain.
 
-   SDK Version: 0.20.0 | ABI Version: 2
+   SDK Version: 0.27.0 | ABI Version: 6
 
    Copyright (c) 2026 - bit Time Professionals
 ***************************************************************************** */
@@ -69,6 +69,7 @@ extern "C" {
 #define EW_ERR_EXCEPTION           -4
 #define EW_ERR_BUFFER_TOO_SMALL    -5
 #define EW_ERR_VERSION_MISMATCH    -6
+#define EW_ERR_NOT_FOUND           -7  /* ABI 6: ew_Event_GetExtra / ew_Event_RemoveExtra, no such key */
 
 /* --- Log levels --- */
 #define EW_LOG_DEBUG    0
@@ -101,7 +102,25 @@ extern "C" {
    drops in under code built against an older header without recompiling.
    Maintainers: keep every ABI bump ADDITIVE (only add exports; never change an
    existing export's signature or a shared struct layout). */
-#define EW_IMPORT_ABI_VERSION 5
+#define EW_IMPORT_ABI_VERSION 6
+
+/* --- Event kinds (ew_Event_GetKind) --- */
+#define EW_EVENT_KIND_LOG     0
+#define EW_EVENT_KIND_TIMING  1
+
+/* --- OnBeforeSend (ABI 6) ---
+   EW_EVENT is an opaque handle to the event about to be queued. It is valid ONLY while the
+   callback runs, on its thread: read and change it with the ew_Event_* functions. A handle kept
+   or passed to another thread returns EW_ERR_INVALID_PARAM.
+   *Accept comes in as 1 (TRUE): set it to 0 to discard the event. Context is the
+   OnBeforeSendContext of the config, passed back untouched. ew_Initialize, ew_InitializeEx and
+   ew_Shutdown are refused inside the callback. Removing "stack_trace" from an error does not
+   hide it: a new trace is taken after the callback.
+   The callback runs on the thread that logs, for every event, before the minimum level and
+   sampling: keep it quick and thread-safe (no UI, no I/O). The SDK's own events (tag
+   "exewatch") never reach it. */
+typedef void* EW_EVENT;
+typedef void (__stdcall *TEWBeforeSendCallback)(EW_EVENT Event, BOOL* Accept, void* Context);
 
 /* --- DLL name --- */
 #ifdef _WIN64
@@ -127,6 +146,10 @@ typedef struct {
     BOOL        AnonymizeDeviceId;     /* ignored since ABI 5, kept so that the layout does not move */
     BOOL        DisableAnonymization;  /* ABI 5. 0 (default) = nothing that names a person is sent, like every
                                           other ExeWatch SDK. Non-zero = send names and paths as they are. */
+    BOOL        Disabled;              /* ABI 6. Non-zero = the API works but nothing is collected, written
+                                          or sent, and ApiKey may be NULL. 0 (default) = enabled. */
+    TEWBeforeSendCallback OnBeforeSend;  /* ABI 6. NULL (default) = none. */
+    void*       OnBeforeSendContext;   /* ABI 6. Passed back to OnBeforeSend untouched. */
 } TEWDLLConfig;
 #pragma pack(pop)
 
@@ -204,6 +227,21 @@ typedef int  (__stdcall *PFN_ew_WaitForSending)   (int TimeoutSec);
 typedef int  (__stdcall *PFN_ew_SetOnError)       (TEWErrorCallback Callback);
 typedef int  (__stdcall *PFN_ew_SetOnLogsSent)    (TEWLogsSentCallback Callback);
 typedef int  (__stdcall *PFN_ew_SetOnDeviceInfoSent)(TEWDeviceInfoSentCallback Callback);
+
+/* Event accessors (ABI 6), only inside OnBeforeSend. Strings use the two-call pattern: pass
+   Buffer=NULL/BufLen=0 to get the size needed, terminator included. A NULL Event returns
+   EW_ERR_INVALID_PARAM. ew_Event_GetLevel and ew_Event_GetKind return the value (>= 0) or an
+   error (< 0). ew_Event_GetExtra returns a JSON string value unquoted and any other value as
+   its JSON text, EW_ERR_NOT_FOUND when the key is absent. */
+typedef int  (__stdcall *PFN_ew_Event_GetLevel)   (EW_EVENT Event);
+typedef int  (__stdcall *PFN_ew_Event_SetLevel)   (EW_EVENT Event, int Level);
+typedef int  (__stdcall *PFN_ew_Event_GetMessage) (EW_EVENT Event, wchar_t* Buffer, int BufLen);
+typedef int  (__stdcall *PFN_ew_Event_SetMessage) (EW_EVENT Event, const wchar_t* Msg);
+typedef int  (__stdcall *PFN_ew_Event_GetTag)     (EW_EVENT Event, wchar_t* Buffer, int BufLen);
+typedef int  (__stdcall *PFN_ew_Event_SetTag)     (EW_EVENT Event, const wchar_t* Tag);
+typedef int  (__stdcall *PFN_ew_Event_GetKind)    (EW_EVENT Event);
+typedef int  (__stdcall *PFN_ew_Event_GetExtra)   (EW_EVENT Event, const wchar_t* Key, wchar_t* Buffer, int BufLen);
+typedef int  (__stdcall *PFN_ew_Event_RemoveExtra)(EW_EVENT Event, const wchar_t* Key);
 
 /* ==========================================================================
    Function declarations
@@ -284,6 +322,16 @@ extern PFN_ew_SetOnError           ew_SetOnError;
 extern PFN_ew_SetOnLogsSent        ew_SetOnLogsSent;
 extern PFN_ew_SetOnDeviceInfoSent  ew_SetOnDeviceInfoSent;
 
+extern PFN_ew_Event_GetLevel       ew_Event_GetLevel;
+extern PFN_ew_Event_SetLevel       ew_Event_SetLevel;
+extern PFN_ew_Event_GetMessage     ew_Event_GetMessage;
+extern PFN_ew_Event_SetMessage     ew_Event_SetMessage;
+extern PFN_ew_Event_GetTag         ew_Event_GetTag;
+extern PFN_ew_Event_SetTag         ew_Event_SetTag;
+extern PFN_ew_Event_GetKind        ew_Event_GetKind;
+extern PFN_ew_Event_GetExtra       ew_Event_GetExtra;
+extern PFN_ew_Event_RemoveExtra    ew_Event_RemoveExtra;
+
 #else  /* static-import mode (legacy) */
 
 /* Lifecycle */
@@ -353,6 +401,17 @@ int  __stdcall ew_WaitForSending(int TimeoutSec);
 int __stdcall ew_SetOnError(TEWErrorCallback Callback);
 int __stdcall ew_SetOnLogsSent(TEWLogsSentCallback Callback);
 int __stdcall ew_SetOnDeviceInfoSent(TEWDeviceInfoSentCallback Callback);
+
+/* Event accessors (ABI 6), only inside OnBeforeSend */
+int __stdcall ew_Event_GetLevel(EW_EVENT Event);
+int __stdcall ew_Event_SetLevel(EW_EVENT Event, int Level);
+int __stdcall ew_Event_GetMessage(EW_EVENT Event, wchar_t* Buffer, int BufLen);
+int __stdcall ew_Event_SetMessage(EW_EVENT Event, const wchar_t* Msg);
+int __stdcall ew_Event_GetTag(EW_EVENT Event, wchar_t* Buffer, int BufLen);
+int __stdcall ew_Event_SetTag(EW_EVENT Event, const wchar_t* Tag);
+int __stdcall ew_Event_GetKind(EW_EVENT Event);
+int __stdcall ew_Event_GetExtra(EW_EVENT Event, const wchar_t* Key, wchar_t* Buffer, int BufLen);
+int __stdcall ew_Event_RemoveExtra(EW_EVENT Event, const wchar_t* Key);
 
 #endif /* EW_DYNAMIC_LOAD */
 

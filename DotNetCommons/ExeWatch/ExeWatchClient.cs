@@ -66,6 +66,14 @@ public sealed class ExeWatchClient : IDisposable
 
     // State
     private volatile bool _enabled = true;
+
+    // OnBeforeSend, read once from the config.
+    private readonly Func<ExeWatchEvent, bool>? _onBeforeSend;
+    private int _beforeSendFaultReported;
+    private const string InternalTag = "exewatch";
+    // Set while OnBeforeSend runs on this thread: a log written inside it skips the callback. A thread
+    // flag and not an async one, so that a task the callback starts is not taken for the callback.
+    [ThreadStatic] private static bool t_inBeforeSend;
     private volatile bool _deviceInfoSent;
 
     // Callbacks
@@ -84,6 +92,7 @@ public sealed class ExeWatchClient : IDisposable
         ValidateApiKey(config.ApiKey);
 
         _config = config;
+        _onBeforeSend = config.OnBeforeSend;
         _sessionId = PlatformHelper.GenerateSessionId();
         _processId = PlatformHelper.GetCurrentProcessId();
 
@@ -462,10 +471,20 @@ public sealed class ExeWatchClient : IDisposable
     // ======== LOGGING ========
 
     public void Log(LogLevel level, string message, string tag = "main", Dictionary<string, object>? extraData = null)
+        => Log(level, message, tag, extraData, null);
+
+    /// <summary>
+    /// Log, with the exception the event comes from: OnBeforeSend sees it in ExeWatchEvent.Exception.
+    /// </summary>
+    public void Log(LogLevel level, string message, string tag, Dictionary<string, object>? extraData, Exception? exception)
     {
         if (_disposed || !_enabled) return;
-        if (string.IsNullOrEmpty(message)) return;
         if (string.IsNullOrEmpty(_config.CustomerId)) return;
+        // Before the empty message, min level and sampling: a level changed by the callback meets
+        // them, and an error it promotes gets the breadcrumbs.
+        if (_onBeforeSend != null && !ApplyBeforeSend(ref level, ref message, ref tag, exception, ref extraData))
+            return;
+        if (string.IsNullOrEmpty(message)) return;
 
         ServerConfig serverConfig;
         lock (_serverConfigLock) serverConfig = _serverConfig;
@@ -547,6 +566,51 @@ public sealed class ExeWatchClient : IDisposable
             PersistBuffer();
     }
 
+    // False = discard. Otherwise level, message, tag and extra data are what to log.
+    private bool ApplyBeforeSend(ref LogLevel level, ref string message, ref string tag, Exception? exception,
+        ref Dictionary<string, object>? extraData)
+    {
+        // The SDK's own events, and a log written by the callback itself, skip it.
+        if (tag == InternalTag || t_inBeforeSend) return true;
+        // A copy: the callback may remove keys, and the dictionary may be the caller's.
+        var extra = extraData != null ? new Dictionary<string, object>(extraData) : new Dictionary<string, object>();
+        extraData = extra;
+        var kind = extra.ContainsKey("timing_type") ? ExeWatchEventKind.Timing : ExeWatchEventKind.Log;
+        var evt = new ExeWatchEvent(level, message, tag, kind, exception, extra);
+        bool keep;
+        t_inBeforeSend = true;
+        try
+        {
+            keep = _onBeforeSend!(evt);
+        }
+        catch (Exception ex)
+        {
+            // Sent as it came in. Keys already removed from ExtraData stay removed.
+            ReportBeforeSendFault(ex);
+            return true;
+        }
+        finally
+        {
+            t_inBeforeSend = false;
+        }
+        if (!keep) return false;
+        if (Enum.IsDefined(evt.Level)) level = evt.Level;
+        if (!string.IsNullOrEmpty(evt.Tag) && evt.Tag != InternalTag) tag = evt.Tag;
+        // The callback may copy the text of an exception: clean it again.
+        if (evt.Message != null && evt.Message != message) message = ScrubUserPaths(evt.Message);
+        return true;
+    }
+
+    // Once per client: the internal log and one warning event, which skips the callback.
+    private void ReportBeforeSendFault(Exception ex)
+    {
+        if (Interlocked.Exchange(ref _beforeSendFaultReported, 1) != 0) return;
+        var msg = $"OnBeforeSend threw {ex.GetType().Name}, events are sent unchanged";
+        // The text stays on this machine: it often quotes the event's own data.
+        _logger.Log($"{msg}: {ScrubUserPaths(ex.Message)}");
+        Log(LogLevel.Warning, msg, InternalTag);
+    }
+
     public void Debug(string message, string tag = "main") => Log(LogLevel.Debug, message, tag);
     public void Info(string message, string tag = "main") => Log(LogLevel.Info, message, tag);
     public void Warning(string message, string tag = "main") => Log(LogLevel.Warning, message, tag);
@@ -587,7 +651,7 @@ public sealed class ExeWatchClient : IDisposable
             ["exception_source"] = "caught"
         };
 
-        Log(LogLevel.Error, message, tag, extraData);
+        Log(LogLevel.Error, message, tag, extraData, ex);
     }
 
     // ======== BREADCRUMBS ========
@@ -1307,7 +1371,7 @@ public sealed class ExeWatchClient : IDisposable
 
                 Log(LogLevel.Fatal,
                     $"Unhandled exception: {ex.GetType().Name}: {ScrubUserPaths(ex.Message)}\n{ScrubUserPaths(ex.StackTrace ?? "")}",
-                    "exception", extraData);
+                    "exception", extraData, ex);
 
                 PersistBuffer();
             }

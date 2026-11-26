@@ -24,7 +24,7 @@
    ew_LoadSDK() resolves them with GetProcAddress and only returns EW_OK
    after every required entry point has been found.
 
-   SDK Version: 0.20.0 | ABI Version: 2
+   SDK Version: 0.26.0 | ABI Version: 6
 
    Copyright (c) 2026 - bit Time Professionals
 ***************************************************************************** */
@@ -89,6 +89,16 @@ PFN_ew_WaitForSending       ew_WaitForSending       = NULL;
 PFN_ew_SetOnError           ew_SetOnError           = NULL;
 PFN_ew_SetOnLogsSent        ew_SetOnLogsSent        = NULL;
 PFN_ew_SetOnDeviceInfoSent  ew_SetOnDeviceInfoSent  = NULL;
+
+PFN_ew_Event_GetLevel       ew_Event_GetLevel       = NULL;
+PFN_ew_Event_SetLevel       ew_Event_SetLevel       = NULL;
+PFN_ew_Event_GetMessage     ew_Event_GetMessage     = NULL;
+PFN_ew_Event_SetMessage     ew_Event_SetMessage     = NULL;
+PFN_ew_Event_GetTag         ew_Event_GetTag         = NULL;
+PFN_ew_Event_SetTag         ew_Event_SetTag         = NULL;
+PFN_ew_Event_GetKind        ew_Event_GetKind        = NULL;
+PFN_ew_Event_GetExtra       ew_Event_GetExtra       = NULL;
+PFN_ew_Event_RemoveExtra    ew_Event_RemoveExtra    = NULL;
 
 /* -----------------------------------------------------------------------------
    Loader state
@@ -157,6 +167,16 @@ static int EwResolveAll(void) {
     EW_BIND(ew_SetOnError);
     EW_BIND(ew_SetOnLogsSent);
     EW_BIND(ew_SetOnDeviceInfoSent);
+
+    EW_BIND(ew_Event_GetLevel);
+    EW_BIND(ew_Event_SetLevel);
+    EW_BIND(ew_Event_GetMessage);
+    EW_BIND(ew_Event_SetMessage);
+    EW_BIND(ew_Event_GetTag);
+    EW_BIND(ew_Event_SetTag);
+    EW_BIND(ew_Event_GetKind);
+    EW_BIND(ew_Event_GetExtra);
+    EW_BIND(ew_Event_RemoveExtra);
 
     /* ABI compatibility check. Forward-compatible: the DLL only ever ADDS
        exports between versions (existing exports keep their signatures), so a
@@ -241,6 +261,12 @@ void ew_UnloadSDK(void) {
 
     ew_SetOnError = NULL;           ew_SetOnLogsSent = NULL;
     ew_SetOnDeviceInfoSent = NULL;
+
+    ew_Event_GetLevel = NULL;       ew_Event_SetLevel = NULL;
+    ew_Event_GetMessage = NULL;     ew_Event_SetMessage = NULL;
+    ew_Event_GetTag = NULL;         ew_Event_SetTag = NULL;
+    ew_Event_GetKind = NULL;        ew_Event_GetExtra = NULL;
+    ew_Event_RemoveExtra = NULL;
 }
 
 BOOL ew_IsSDKLoaded(void) {

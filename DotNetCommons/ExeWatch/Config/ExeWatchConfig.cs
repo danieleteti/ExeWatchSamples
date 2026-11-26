@@ -33,6 +33,16 @@ public sealed class ExeWatchConfig
     /// </summary>
     public bool AnonymizeDeviceId { get; set; } = true;
 
+    /// <summary>
+    /// Called for every event before it is queued, on the thread that logs, before the minimum level
+    /// and sampling. Return false to discard the event; change Level, Message or Tag to send it
+    /// differently; remove keys from ExtraData to keep them from being sent. See <see cref="ExeWatchEvent"/>.
+    /// If it throws, the event is sent with the level, message and tag it came in with and the fault is
+    /// reported once. A log written inside it skips it, and so do the SDK's own events. Read once, when
+    /// the client is created. Null (the default) = no callback.
+    /// </summary>
+    public Func<ExeWatchEvent, bool>? OnBeforeSend { get; set; }
+
     public ExeWatchConfig()
     {
     }

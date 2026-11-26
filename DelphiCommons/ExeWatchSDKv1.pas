@@ -54,7 +54,7 @@ uses
   System.Diagnostics;  // For TStopwatch (high-precision timing)
 
 const
-  EXEWATCH_SDK_VERSION = '0.26.0';
+  EXEWATCH_SDK_VERSION = '0.27.0';
   EXEWATCH_API_VERSION = 'v1';  // API version this SDK targets
   {$IF NOT DEFINED(LOCAL_EXEWATCH)}
   EXEWATCH_ENDPOINT = 'https://exewatch.com';
@@ -169,6 +169,67 @@ type
     Tag: string;
     Callback: TGaugeCallback;
   end;
+
+  /// <summary>
+  /// ekTiming: the result of EndTiming or of a trace span (an event whose extra data has
+  /// 'timing_type', which is how the server recognizes a timing too). ekLog: everything else.
+  /// </summary>
+  TEWEventKind = (ekLog, ekTiming);
+
+  /// <summary>
+  /// An event as TExeWatchConfig.OnBeforeSend sees it, just before it is queued.
+  /// The SDK owns it, its ExceptionObject and its ExtraData, and frees them after the call:
+  /// never Free any of them, and do not keep them.
+  /// </summary>
+  TEWEvent = class
+  private
+    FLevel: TEWLogLevel;
+    FMessage: string;
+    FTag: string;
+    FKind: TEWEventKind;
+    FExceptionObject: Exception;
+    FExtraData: TJSONObject;
+  public
+    constructor Create(ALevel: TEWLogLevel; const AMessage, ATag: string; AKind: TEWEventKind;
+      AExceptionObject: Exception; AExtraData: TJSONObject);
+    /// <summary>Change it to record the event at another level.</summary>
+    property Level: TEWLogLevel read FLevel write FLevel;
+    /// <summary>
+    /// Change it to rewrite the text; it is scrubbed of user folders again. An empty message
+    /// discards the event. The 'exception_message' pair of ErrorWithException keeps the original
+    /// text: remove it from ExtraData too if that text must not leave.
+    /// </summary>
+    property Message: string read FMessage write FMessage;
+    /// <summary>
+    /// Change it to file the event under another tag. An empty tag and the SDK's own 'exewatch'
+    /// are ignored: the event keeps the one it came with.
+    /// </summary>
+    property Tag: string read FTag write FTag;
+    property Kind: TEWEventKind read FKind;
+    /// <summary>
+    /// The exception behind the event, set only when the event comes from one:
+    /// the VCL or FMX hook, an unhandled exception (nil if the object raised is not an Exception),
+    /// ErrorWithException(E) (nil if E is nil), or Log called with an exception.
+    /// It is NIL for every log written by hand (Debug, Info, Warning, Error, Fatal) and for every
+    /// timing. "is" and Assigned are safe on nil; reading a member (ExceptionObject.Message,
+    /// ExceptionObject.ClassName) is an access violation: check ExceptionObject &lt;&gt; nil first.
+    /// </summary>
+    property ExceptionObject: Exception read FExceptionObject;
+    /// <summary>
+    /// Never nil, but most pairs are there only for some events: read them with a default,
+    /// ExtraData.GetValue&lt;string&gt;('exception_source', '') (vcl, fmx, unhandled, or '').
+    /// To drop a pair: ExtraData.RemovePair('name').Free. A stack_trace removed from an Error or
+    /// Fatal is taken again from the current stack.
+    /// </summary>
+    property ExtraData: TJSONObject read FExtraData;
+  end;
+
+  /// <summary>
+  /// AAccept comes in True: set it to False to discard the event. Runs on the thread that logs,
+  /// for every event and before min_level and sampling, so it must be quick and thread-safe:
+  /// no UI, no TThread.Synchronize, no I/O. If it raises, the event goes out as it came in.
+  /// </summary>
+  TEWBeforeSendCallback = reference to procedure(AEvent: TEWEvent; var AAccept: Boolean);
 
   /// <summary>
   /// Accumulator for pre-aggregating metrics before flush
@@ -412,6 +473,18 @@ type
     /// and integration tests pointing at a local backend.
     /// </summary>
     Endpoint: string;
+    /// <summary>
+    /// True: the whole API can be called and does nothing. No thread, no file, nothing sent,
+    /// and the API key is not checked. Meant for builds that must not report, e.g.
+    /// Cfg.Disabled := {$IFDEF DEBUG}True{$ELSE}False{$ENDIF}.
+    /// </summary>
+    Disabled: Boolean;
+    /// <summary>
+    /// Called for every log and timing before it is queued: see TEWEvent and
+    /// TEWBeforeSendCallback. The tag 'exewatch' is reserved to the SDK's own events, which do not
+    /// pass through it. Set it here, before InitializeExeWatch: it cannot be changed afterwards.
+    /// </summary>
+    OnBeforeSend: TEWBeforeSendCallback;
     class function Create(const AApiKey, ACustomerId: string): TExeWatchConfig; static;
   end;
 
@@ -499,6 +572,10 @@ type
     FSamplerThread: TThread;
     FLastMetricFlushTime: TDateTime;
     FLastErrorPersistTick: UInt64;
+    // OnBeforeSend raised: reported once, not at every event
+    FFilterFaultReported: Integer;
+    function ApplyBeforeSend(var ALevel: TEWLogLevel; var AMessage, ATag: string;
+      AException: Exception; var AExtraData: TJSONObject): Boolean;
     procedure SamplerThreadExecute;
     procedure PersistMetricBuffer;
     procedure UnregisterPeriodicGaugeInternal(const AName: string);
@@ -543,14 +620,20 @@ type
     /// </summary>
     function BuildDeviceInfoFile: TJSONObject;
 
+    /// <summary>
+    /// Log takes ownership of AExtraData and frees it on every path, error included.
+    /// AException, when given, reaches OnBeforeSend as ExceptionObject.
+    /// </summary>
     procedure Log(ALevel: TEWLogLevel; const AMessage: string;
-      const ATag: string = 'main'; AExtraData: TJSONObject = nil); overload;
+      const ATag: string = 'main'; AExtraData: TJSONObject = nil;
+      AException: Exception = nil); overload;
     /// <summary>
     /// Log with custom timestamp and thread ID (for integration with other logging frameworks).
     /// Process ID is automatically captured at SDK startup.
     /// </summary>
     procedure Log(ALevel: TEWLogLevel; const AMessage: string; const ATag: string;
-      ATimestamp: TDateTime; AThreadId: UInt64; AExtraData: TJSONObject = nil); overload;
+      ATimestamp: TDateTime; AThreadId: UInt64; AExtraData: TJSONObject = nil;
+      AException: Exception = nil); overload;
 
     procedure Debug(const AMessage: string; const ATag: string = 'main'); overload;
     procedure Info(const AMessage: string; const ATag: string = 'main'); overload;
@@ -990,6 +1073,15 @@ procedure EWTestResetStackTraceInit(AYieldBeforeClaim: Boolean);
 /// </summary>
 function EWTestMaxConcurrentMapLoads: Integer;
 /// <summary>
+///   Symbol tables alive: 0 after EWTestResetStackTraceInit, which is the shutdown.
+/// </summary>
+function EWTestModuleSymbolsLive: Integer;
+/// <summary>
+///   The symbol build for the module AInfo describes. A test alters AInfo to
+///   simulate a recycled handle (same handle, another image size).
+/// </summary>
+procedure EWTestSymbolsForModule(const AInfo: TSTModuleInfo);
+/// <summary>
 ///   Replaces the symbol table with synthetic entries, so resolution can be
 ///   probed without an executable of the size that would be needed to reach
 ///   those addresses for real.
@@ -1227,6 +1319,7 @@ var
 threadvar
   GMyBreadcrumbGen: Int64; // unique generation for current thread (0 = not assigned yet)
   GMyTimingGen: Int64;     // unique generation for current thread's timing dict
+  GInBeforeSend: Boolean; // inside OnBeforeSend on this thread: a log written there skips it
 
 
 {$IFDEF MSWINDOWS}
@@ -1470,6 +1563,8 @@ procedure ExeWatchExceptProc(ExceptObject: TObject; ExceptAddr: Pointer);
 var
   E: Exception;
   ExtraData: TJSONObject;
+  Handed: TJSONObject;
+  Msg: string;
 begin
   // Prevent re-entry if exception during logging (thread-safe with TInterlocked)
   // TInterlocked.CompareExchange returns the original value; if it was already 1, another thread is handling
@@ -1493,17 +1588,22 @@ begin
         ExtraData.AddPair('stack_trace', GetStackTraceStr(3));
         {$ENDIF}
 
+        ExtraData.AddPair('exception_class', ExceptObject.ClassName);
         if ExceptObject is Exception then
         begin
           E := Exception(ExceptObject);
-          ExtraData.AddPair('exception_class', E.ClassName);
-          GExeWatch.Log(llFatal, 'Unhandled exception: ' + GExeWatch.ScrubUserPaths(E.Message), 'exception', ExtraData);
+          Msg := GExeWatch.ScrubUserPaths(E.Message);
         end
         else
         begin
-          ExtraData.AddPair('exception_class', ExceptObject.ClassName);
-          GExeWatch.Log(llFatal, 'Unhandled exception: ' + ExceptObject.ClassName, 'exception', ExtraData);
+          E := nil;
+          Msg := ExceptObject.ClassName;
         end;
+        // Log owns the object from the call on, even when it raises: the except below
+        // frees it only if Log was never reached.
+        Handed := ExtraData;
+        ExtraData := nil;
+        GExeWatch.Log(llFatal, 'Unhandled exception: ' + Msg, 'exception', Handed, E);
 
         // Force immediate flush since app is terminating
         GExeWatch.Flush;
@@ -2950,10 +3050,28 @@ begin
   end;
 end;
 
+{ TEWEvent }
+
+constructor TEWEvent.Create(ALevel: TEWLogLevel; const AMessage, ATag: string;
+  AKind: TEWEventKind; AExceptionObject: Exception; AExtraData: TJSONObject);
+begin
+  inherited Create;
+  FLevel := ALevel;
+  FMessage := AMessage;
+  FTag := ATag;
+  FKind := AKind;
+  FExceptionObject := AExceptionObject;
+  // Not owned: the extra data belongs to the event being logged
+  FExtraData := AExtraData;
+end;
+
 { TExeWatchConfig }
 
 class function TExeWatchConfig.Create(const AApiKey, ACustomerId: string): TExeWatchConfig;
 begin
+  // A local record holds stack garbage in every field that is not a string, an array or an
+  // interface: a field not set below (Disabled) must not inherit it.
+  Result := Default(TExeWatchConfig);
   Result.ApiKey := AApiKey;
   Result.CustomerId := ACustomerId;
   Result.BufferSize := EXEWATCH_DEFAULT_BUFFER_SIZE;
@@ -3873,16 +3991,20 @@ begin
   inherited Create;
   FConfig := AConfig;
 
-  // Validate API key is for native platforms (not browser)
-  if FConfig.ApiKey.StartsWith('ew_web_') then
-    raise Exception.Create('ExeWatch: Invalid API key - "ew_web_..." is a Browser key. Use a native platform key (ew_win_, ew_lin_, ew_mac_, ew_and_, ew_ios_) for the Delphi SDK.')
-  else if not (FConfig.ApiKey.StartsWith('ew_win_') or
-               FConfig.ApiKey.StartsWith('ew_lin_') or
-               FConfig.ApiKey.StartsWith('ew_mac_') or
-               FConfig.ApiKey.StartsWith('ew_and_') or
-               FConfig.ApiKey.StartsWith('ew_ios_') or
-               FConfig.ApiKey.StartsWith('ew_desk_')) then  // ew_desk_ for backward compatibility
-    raise Exception.Create('ExeWatch: Invalid API key format. Expected key starting with ew_win_, ew_lin_, ew_mac_, ew_and_, or ew_ios_');
+  // Validate API key is for native platforms (not browser). A disabled instance sends
+  // nothing, so a build that has no key at all (a debug build) must still start.
+  if not FConfig.Disabled then
+  begin
+    if FConfig.ApiKey.StartsWith('ew_web_') then
+      raise Exception.Create('ExeWatch: Invalid API key - "ew_web_..." is a Browser key. Use a native platform key (ew_win_, ew_lin_, ew_mac_, ew_and_, ew_ios_) for the Delphi SDK.')
+    else if not (FConfig.ApiKey.StartsWith('ew_win_') or
+                 FConfig.ApiKey.StartsWith('ew_lin_') or
+                 FConfig.ApiKey.StartsWith('ew_mac_') or
+                 FConfig.ApiKey.StartsWith('ew_and_') or
+                 FConfig.ApiKey.StartsWith('ew_ios_') or
+                 FConfig.ApiKey.StartsWith('ew_desk_')) then  // ew_desk_ for backward compatibility
+      raise Exception.Create('ExeWatch: Invalid API key format. Expected key starting with ew_win_, ew_lin_, ew_mac_, ew_and_, or ew_ios_');
+  end;
 
   // Override DeviceInfo.AppBinaryVersion if user explicitly set Config.AppBinaryVersion
   if FConfig.AppBinaryVersion <> '' then
@@ -3896,17 +4018,21 @@ begin
   // the Devices page, or any other field that displays the username.
   if FConfig.AnonymizeDeviceId then
   begin
-    // An application that set its own DeviceId keeps it: only the names are hashed.
-    HasOwnDeviceId := (FConfig.DeviceInfo.DeviceId <> '') and
-      (FConfig.DeviceInfo.DeviceId <> TExeWatchHelper.GetDeviceId);
-    FConfig.DeviceInfo.Username := TExeWatchHelper.AnonymizeUsername(FConfig.DeviceInfo.Username);
-    // The hostname can embed the username (e.g. host "DANIELETETIPC" contains
-    // login "daniele"). It becomes a code too, and the Hostname field of the payload
-    // carries that same code: the real name never leaves the machine, and
-    // DeviceId stays stable per machine (code@code).
-    FConfig.DeviceInfo.Hostname := TExeWatchHelper.AnonymizeHostname(FConfig.DeviceInfo.Hostname);
-    if not HasOwnDeviceId then
-      FConfig.DeviceInfo.DeviceId := FConfig.DeviceInfo.Username + '@' + FConfig.DeviceInfo.Hostname;
+    // Disabled: the names are never sent, and hashing them can write the device key file
+    if not FConfig.Disabled then
+    begin
+      // An application that set its own DeviceId keeps it: only the names are hashed.
+      HasOwnDeviceId := (FConfig.DeviceInfo.DeviceId <> '') and
+        (FConfig.DeviceInfo.DeviceId <> TExeWatchHelper.GetDeviceId);
+      FConfig.DeviceInfo.Username := TExeWatchHelper.AnonymizeUsername(FConfig.DeviceInfo.Username);
+      // The hostname can embed the username (e.g. host "DANIELETETIPC" contains
+      // login "daniele"). It becomes a code too, and the Hostname field of the payload
+      // carries that same code: the real name never leaves the machine, and
+      // DeviceId stays stable per machine (code@code).
+      FConfig.DeviceInfo.Hostname := TExeWatchHelper.AnonymizeHostname(FConfig.DeviceInfo.Hostname);
+      if not HasOwnDeviceId then
+        FConfig.DeviceInfo.DeviceId := FConfig.DeviceInfo.Username + '@' + FConfig.DeviceInfo.Hostname;
+    end;
     FUserPathRoots := TExeWatchHelper.GetUserPathRoots;
   end;
   FBuffer := TList<TLogEvent>.Create;
@@ -3978,6 +4104,14 @@ begin
   FRegisteredGaugesLock := TCriticalSection.Create;
   FSamplerThread := nil;
   FLastMetricFlushTime := Now;
+
+  // Disabled: everything above is memory only, everything below touches the disk, starts a
+  // thread or queues an event.
+  if FConfig.Disabled then
+  begin
+    FEnabled := False;
+    Exit;
+  end;
 
   // Ensure storage directory exists
   EnsureStoragePath;
@@ -4199,6 +4333,8 @@ var
   LogLine: string;
   I, LinesToRemove: Integer;
 begin
+  if FConfig.Disabled then
+    Exit;
   FInternalLogLock.Enter;
   try
     LogPath := TPath.Combine(FConfig.StoragePath, EXEWATCH_INTERNAL_LOG_FILE);
@@ -4601,6 +4737,8 @@ var
   LogFiles, DeviceFiles, MetricFiles: TStringDynArray;
   I, Idx: Integer;
 begin
+  if FConfig.Disabled then
+    Exit(nil);
   EnsureStoragePath;
   // Get log files, device info files, and metric files
   LogFiles := TDirectory.GetFiles(FConfig.StoragePath, '*' + EXEWATCH_LOG_FILE_EXTENSION);
@@ -5301,7 +5439,7 @@ var
   FileName: string;
 begin
   // Skip if customer_id is not set yet
-  if FConfig.CustomerId = '' then
+  if (FConfig.CustomerId = '') or FConfig.Disabled then
     Exit;
 
   // Make a copy of the custom info to send
@@ -5410,7 +5548,7 @@ var
   FileName: string;
 begin
   // Skip if customer_id is not set yet (will be sent when SetCustomerId is called)
-  if FConfig.CustomerId = '' then
+  if (FConfig.CustomerId = '') or FConfig.Disabled then
     Exit;
 
   // Skip if already sent
@@ -5435,14 +5573,70 @@ begin
 end;
 
 procedure TExeWatch.Log(ALevel: TEWLogLevel; const AMessage, ATag: string;
-  AExtraData: TJSONObject);
+  AExtraData: TJSONObject; AException: Exception);
 begin
   // Delegate to the full overload with current timestamp and thread ID
-  Log(ALevel, AMessage, ATag, Now, EWCurrentThreadId, AExtraData);
+  Log(ALevel, AMessage, ATag, Now, EWCurrentThreadId, AExtraData, AException);
+end;
+
+function TExeWatch.ApplyBeforeSend(var ALevel: TEWLogLevel; var AMessage, ATag: string;
+  AException: Exception; var AExtraData: TJSONObject): Boolean;
+var
+  Event: TEWEvent;
+  Kind: TEWEventKind;
+  FaultText: string;
+begin
+  Result := True;
+  // The SDK's own events (startup, timing warnings) are not the app's to filter, and the
+  // startup one is logged from the constructor, before EW exists. A log written from
+  // inside the callback skips it too, or it would call itself.
+  if (ATag = 'exewatch') or GInBeforeSend then
+    Exit;
+  if AExtraData = nil then
+    AExtraData := TJSONObject.Create;
+  // timing_type is what every timing event carries, and what the backend reads too
+  if AExtraData.GetValue('timing_type') <> nil then
+    Kind := ekTiming
+  else
+    Kind := ekLog;
+  Event := TEWEvent.Create(ALevel, AMessage, ATag, Kind, AException, AExtraData);
+  GInBeforeSend := True;
+  try
+    try
+      FConfig.OnBeforeSend(Event, Result);
+      // Read back only after a normal return: a callback that raises leaves the event as it was.
+      ALevel := Event.Level;
+      // 'exewatch' marks the SDK's own events, and an event needs a tag
+      if (Event.Tag <> '') and (Event.Tag <> 'exewatch') then
+        ATag := Event.Tag;
+      // The callback can copy ExceptionObject.Message, which has not been through the scrub.
+      if Event.Message <> AMessage then
+        AMessage := ScrubUserPaths(Event.Message);
+    except
+      // Whatever it raised, Exception or not, a broken filter must not cost the event: it goes
+      // out as it came in.
+      Result := True;
+      if TInterlocked.CompareExchange(FFilterFaultReported, 1, 0) = 0 then
+      begin
+        // The text often quotes the event's own data: scrubbed like any exception text
+        if ExceptObject is Exception then
+          FaultText := ScrubUserPaths(Exception(ExceptObject).Message)
+        else
+          FaultText := '';
+        WriteInternalLog('ERROR | OnBeforeSend raised ' + ExceptObject.ClassName + ': ' + FaultText);
+        Log(llWarning, 'OnBeforeSend raised ' + ExceptObject.ClassName +
+          '; events are sent unfiltered when it does', 'exewatch');
+      end;
+    end;
+  finally
+    GInBeforeSend := False;
+    Event.Free;
+  end;
 end;
 
 procedure TExeWatch.Log(ALevel: TEWLogLevel; const AMessage, ATag: string;
-  ATimestamp: TDateTime; AThreadId: UInt64; AExtraData: TJSONObject);
+  ATimestamp: TDateTime; AThreadId: UInt64; AExtraData: TJSONObject;
+  AException: Exception);
 var
   Event: TLogEvent;
   ShouldPersist: Boolean;
@@ -5451,124 +5645,124 @@ var
   BuiltExtraData: TJSONObject;
   IncludeBreadcrumbs: Boolean;
   IsErrorLevel: Boolean;
+  Msg: string;
+  Tag: string;
   TruncatedMessage: string;
   EffectiveBatchSize: Integer;
   StackTrace: string;
 begin
-  // Check both local and server-driven enabled flags
-  if not FEnabled or not GetEffectiveEnabled then
-  begin
-    AExtraData.Free;
-    Exit;
-  end;
-
-  // Skip empty messages (backend requires at least 1 character)
-  if Trim(AMessage) = '' then
-  begin
-    AExtraData.Free;
-    Exit;
-  end;
-
-  IsErrorLevel := ALevel in [llError, llFatal];
-
-  // Apply min_level filtering from server. Error and fatal used to bypass this,
-  // which turned the console's "Minimum Level" into a suggestion: a customer who
-  // picked Fatal kept sending, and paying for, every Error. Sampling below still
-  // spares them, which is a separate setting.
-  if Ord(ALevel) < Ord(GetEffectiveMinLevel) then
-  begin
-    AExtraData.Free;
-    Exit;
-  end;
-
-  // Apply sampling (errors and fatal always bypass sampling)
-  if not IsErrorLevel and not ShouldSample then
-  begin
-    AExtraData.Free;
-    Exit;
-  end;
-
-  // Truncate message if it exceeds server-configured limit
-  TruncatedMessage := TruncateMessage(AMessage);
-
-  // Notify listener for pass-through to other logging systems
-  if Assigned(FClientListener) then
-    FClientListener.OnExeWatchLog(ALevel, TruncatedMessage, ATag);
-
-  // Attach stack trace for ERROR/FATAL logs
-  if IsErrorLevel then
-  begin
-    if AExtraData = nil then
-      AExtraData := TJSONObject.Create;
-    if AExtraData.GetValue('stack_trace') = nil then
-    begin
-      StackTrace := GetStackTraceStr(3);
-      if StackTrace <> '' then
-        AExtraData.AddPair('stack_trace', StackTrace)
-      else
-        AExtraData.AddPair('no_stacktrace_reason', TJSONNumber.Create(GetNoStackTraceReason));
-    end;
-    AttachSymbolSource(AExtraData);
-  end;
-
-  // Build extra data with user, tags, release, and optionally breadcrumbs
-  IncludeBreadcrumbs := IsErrorLevel;
-  BuiltExtraData := BuildExtraData(AExtraData, IncludeBreadcrumbs);
-  AExtraData.Free;
-
-  // Clear breadcrumbs after including them in an error
-  if IncludeBreadcrumbs then
-    ClearBreadcrumbs;
-
-  // Use custom timestamp, thread ID and cached process ID
-  Event := TLogEvent.Create(ALevel, TruncatedMessage, ATag, FSessionId, ATimestamp, AThreadId, FProcessId, BuiltExtraData);
-
-  // Use server-configured batch size
-  FServerConfigLock.Enter;
   try
-    EffectiveBatchSize := FServerBatchSize;
-  finally
-    FServerConfigLock.Leave;
-  end;
+    // Check both local and server-driven enabled flags. Disabled is fixed at creation,
+    // so Enabled := True cannot turn a disabled instance back on.
+    if FConfig.Disabled or not FEnabled or not GetEffectiveEnabled then
+      Exit;
 
-  FBufferLock.Enter;
-  try
-    FBuffer.Add(Event);
-    ShouldPersist := FBuffer.Count >= EffectiveBatchSize;
-    PersistAsync := False;
-    // An error or fatal can be the last thing the process records before it dies:
-    // it has the persist thread write the whole buffer now instead of waiting for
-    // the timer, and the caller does not wait for the disk. At most once per
-    // second (the first error of a burst), so a burst does not become a burst of
-    // files. The rest waits for the timer.
-    if IsErrorLevel and not ShouldPersist and (FConfig.CustomerId <> '') then
+    Msg := AMessage;
+    Tag := ATag;
+    // Before the checks below, so that the level it sets is the one they see
+    if Assigned(FConfig.OnBeforeSend) and not ApplyBeforeSend(ALevel, Msg, Tag, AException, AExtraData) then
+      Exit;
+
+    // Skip empty messages (backend requires at least 1 character)
+    if Trim(Msg) = '' then
+      Exit;
+
+    IsErrorLevel := ALevel in [llError, llFatal];
+
+    // Apply min_level filtering from server. Error and fatal used to bypass this,
+    // which turned the console's "Minimum Level" into a suggestion: a customer who
+    // picked Fatal kept sending, and paying for, every Error. Sampling below still
+    // spares them, which is a separate setting.
+    if Ord(ALevel) < Ord(GetEffectiveMinLevel) then
+      Exit;
+
+    // Apply sampling (errors and fatal always bypass sampling)
+    if not IsErrorLevel and not ShouldSample then
+      Exit;
+
+    // Truncate message if it exceeds server-configured limit
+    TruncatedMessage := TruncateMessage(Msg);
+
+    // Notify listener for pass-through to other logging systems
+    if Assigned(FClientListener) then
+      FClientListener.OnExeWatchLog(ALevel, TruncatedMessage, Tag);
+
+    // Attach stack trace for ERROR/FATAL logs
+    if IsErrorLevel then
     begin
-      {$IFDEF MSWINDOWS}
-      NowTick := EWGetTickCount64;
-      {$ELSE}
-      NowTick := TThread.GetTickCount;
-      {$ENDIF}
-      if NowTick - FLastErrorPersistTick >= EXEWATCH_ERROR_PERSIST_MIN_GAP_MS then
+      if AExtraData = nil then
+        AExtraData := TJSONObject.Create;
+      if AExtraData.GetValue('stack_trace') = nil then
       begin
-        FLastErrorPersistTick := NowTick;
-        PersistAsync := True;
+        StackTrace := GetStackTraceStr(3);
+        if StackTrace <> '' then
+          AExtraData.AddPair('stack_trace', StackTrace)
+        else
+          AExtraData.AddPair('no_stacktrace_reason', TJSONNumber.Create(GetNoStackTraceReason));
       end;
+      AttachSymbolSource(AExtraData);
+    end;
+
+    // Build extra data with user, tags, release, and optionally breadcrumbs
+    IncludeBreadcrumbs := IsErrorLevel;
+    BuiltExtraData := BuildExtraData(AExtraData, IncludeBreadcrumbs);
+
+    // Clear breadcrumbs after including them in an error
+    if IncludeBreadcrumbs then
+      ClearBreadcrumbs;
+
+    // Use custom timestamp, thread ID and cached process ID
+    Event := TLogEvent.Create(ALevel, TruncatedMessage, Tag, FSessionId, ATimestamp, AThreadId, FProcessId, BuiltExtraData);
+
+    // Use server-configured batch size
+    FServerConfigLock.Enter;
+    try
+      EffectiveBatchSize := FServerBatchSize;
+    finally
+      FServerConfigLock.Leave;
+    end;
+
+    FBufferLock.Enter;
+    try
+      FBuffer.Add(Event);
+      ShouldPersist := FBuffer.Count >= EffectiveBatchSize;
+      PersistAsync := False;
+      // An error or fatal can be the last thing the process records before it dies:
+      // it has the persist thread write the whole buffer now instead of waiting for
+      // the timer, and the caller does not wait for the disk. At most once per
+      // second (the first error of a burst), so a burst does not become a burst of
+      // files. The rest waits for the timer.
+      if IsErrorLevel and not ShouldPersist and (FConfig.CustomerId <> '') then
+      begin
+        {$IFDEF MSWINDOWS}
+        NowTick := EWGetTickCount64;
+        {$ELSE}
+        NowTick := TThread.GetTickCount;
+        {$ENDIF}
+        if NowTick - FLastErrorPersistTick >= EXEWATCH_ERROR_PERSIST_MIN_GAP_MS then
+        begin
+          FLastErrorPersistTick := NowTick;
+          PersistAsync := True;
+        end;
+      end;
+    finally
+      FBufferLock.Leave;
+    end;
+
+    if PersistAsync then
+      FPersistEvent.SetEvent;
+
+    // Logging must never raise into the host; an error is often logged from inside
+    // the host's own handler.
+    if ShouldPersist then
+    try
+      PersistBuffer;
+    except
+      on E: Exception do
+        WriteInternalLog('ERROR | PersistBuffer failed in Log: ' + E.Message);
     end;
   finally
-    FBufferLock.Leave;
-  end;
-
-  if PersistAsync then
-    FPersistEvent.SetEvent;
-
-  // Logging must never raise into the host; an error is often logged from inside
-  // the host's own handler.
-  if ShouldPersist then
-  try
-    PersistBuffer;
-  except
-    on E: Exception do
-      WriteInternalLog('ERROR | PersistBuffer failed in Log: ' + E.Message);
+    AExtraData.Free;
   end;
 end;
 
@@ -5666,7 +5860,7 @@ begin
   else
     Msg := ScrubUserPaths(E.Message);
 
-  Log(llError, Msg, ATag, ExtraData);
+  Log(llError, Msg, ATag, ExtraData, E);
 end;
 
 function TExeWatch.ScrubUserPaths(const AText: string): string;
@@ -5681,6 +5875,8 @@ end;
 
 procedure TExeWatch.Flush;
 begin
+  if FConfig.Disabled then
+    Exit;
   PersistBuffer;
   PersistMetricBuffer;
 end;
@@ -6717,6 +6913,9 @@ procedure TExeWatch.RegisterPeriodicGauge(const AName: string; ACallback: TGauge
 var
   Reg: TGaugeRegistration;
 begin
+  // Disabled: no sampler thread, and nothing it would sample is ever sent
+  if FConfig.Disabled then
+    Exit;
   FRegisteredGaugesLock.Enter;
   try
     if FRegisteredGauges.Count >= EXEWATCH_MAX_REGISTERED_GAUGES then
@@ -7006,6 +7205,10 @@ type
     // ALineStart: where the line entry found starts (module-relative).
     procedure FindLine(AAddress: NativeUInt; out ALine: Integer; out AUnit: string;
       out ALineStart: NativeUInt);
+{$IFDEF EXEWATCH_TESTING}
+    constructor Create;
+    destructor Destroy; override;
+{$ENDIF}
   end;
 
 type
@@ -7034,9 +7237,9 @@ type
 
 type
   // One cached export table of a module, for the stale check on reloaded
-  // handles.
-  TSTExportCache = class
-  public
+  // handles. A record: the dictionary holds values, so replacing or dropping
+  // an entry frees nothing by hand and leaks nothing.
+  TSTExportCache = record
     Base: NativeUInt;
     SizeOfImage: Cardinal;
     Table: TSTExportTable;
@@ -7045,7 +7248,16 @@ type
 var
   // One entry per module, negative results included (Loaded=False): a module
   // with no symbols at all must not re-attempt its build for every frame.
+  // An index only: the tables belong to GSTSymbolTables.
   GSTModuleSymbols: TDictionary<THandle, TSTModuleSymbols>;
+  // Every symbol table ever built, the ones replaced because their module
+  // handle was recycled included: a reader may still hold one (it is used
+  // outside the lock), so none is freed before shutdown, and each is freed
+  // exactly once, there.
+  // shortcut: replaced tables pile up until shutdown, one per recycled handle
+  // that changes image size; key the cache by (Module, SizeOfImage) if a host
+  // loads and unloads many DLLs at the same address.
+  GSTSymbolTables: TObjectList<TSTModuleSymbols>;
   GSTModuleSymbolsLock: TCriticalSection;
   // Export tables keyed per module handle (validated against the mounted
   // image size at every lookup: handles are recycled), negative results
@@ -7054,6 +7266,8 @@ var
   GSTHostInfo: TSTModuleInfo;
   GSTInitState: Integer;  // ST_INIT_* - touched only through TInterlocked
 {$IFDEF EXEWATCH_TESTING}
+  // Symbol tables alive, so a test can see one that nobody frees.
+  GSTModuleSymbolsLive: Integer;
   // Counts threads inside a symbol-table build. More than one at a time IS
   // the defect, and is what the regression test asserts against.
   GSTLoadInFlight: Integer;
@@ -7747,10 +7961,11 @@ begin
       if STEntryUsable(Result, AInfo) then
         Exit;
       // Stale: leave the old object to whoever is already holding a pointer
-      // to it and replace the cache entry with a fresh build.
-      Result := nil;
+      // to it (GSTSymbolTables frees it at shutdown) and replace the cache
+      // entry with a fresh build.
     end;
     Result := TSTModuleSymbols.Create;
+    GSTSymbolTables.Add(Result);
     Result.Module := AInfo.Module;
     Result.Base := AInfo.Base;
     Result.SizeOfImage := AInfo.SizeOfImage;
@@ -7783,10 +7998,11 @@ begin
       Result.Source := 'none';
     end;
   end;
-  Result.Building := False;
+  // The placeholder is already in the index. Cleared under the lock, so a reader
+  // that sees Building = False also sees the fields built above.
   GSTModuleSymbolsLock.Acquire;
   try
-    GSTModuleSymbols.AddOrSetValue(AInfo.Module, Result);
+    Result.Building := False;
   finally
     GSTModuleSymbolsLock.Release;
   end;
@@ -7903,7 +8119,6 @@ end;
 function STExportNameForAddress(const AInfo: TSTModuleInfo; AAddress: NativeUInt): string;
 var
   Cache: TSTExportCache;
-  Table: TSTExportTable;
   Lo, Hi, Mid, Found: Integer;
   RelAddr: NativeUInt;
 begin
@@ -7912,41 +8127,31 @@ begin
     Exit;
   GSTModuleSymbolsLock.Acquire;
   try
-    Cache := nil;
-    if GSTExportTables.TryGetValue(AInfo.Module, Cache) then
+    // Handles are recycled: a cached table must still describe the image
+    // mounted now (same trick as the symbol tables).
+    if not GSTExportTables.TryGetValue(AInfo.Module, Cache) or
+       (Cache.Base <> AInfo.Base) or
+       ((AInfo.SizeOfImage <> 0) and (Cache.SizeOfImage <> AInfo.SizeOfImage)) then
     begin
-      // Handles are recycled: a cached table must still describe the image
-      // mounted now (same trick as the symbol tables).
-      if (Cache.Base <> AInfo.Base) or
-         ((AInfo.SizeOfImage <> 0) and (Cache.SizeOfImage <> AInfo.SizeOfImage)) then
-      begin
-        Cache := nil;
-        GSTExportTables.Remove(AInfo.Module);
-      end;
-    end;
-    if Cache = nil then
-    begin
-      Cache := TSTExportCache.Create;
       Cache.Base := AInfo.Base;
       Cache.SizeOfImage := AInfo.SizeOfImage;
       Cache.Table := STBuildExportTable(AInfo);
       GSTExportTables.AddOrSetValue(AInfo.Module, Cache);
     end;
-    Table := Cache.Table;
   finally
     GSTModuleSymbolsLock.Release;
   end;
-  if (Length(Table) = 0) or (AAddress < AInfo.Base) or
+  if (Length(Cache.Table) = 0) or (AAddress < AInfo.Base) or
      (AAddress - AInfo.Base >= AInfo.SizeOfImage) then
     Exit;
   RelAddr := AAddress - AInfo.Base;
   Lo := 0;
-  Hi := High(Table);
+  Hi := High(Cache.Table);
   Found := -1;
   while Lo <= Hi do
   begin
     Mid := Lo + (Hi - Lo) div 2;
-    if Table[Mid].RVA <= RelAddr then
+    if Cache.Table[Mid].RVA <= RelAddr then
     begin
       Found := Mid;
       Lo := Mid + 1;
@@ -7956,10 +8161,10 @@ begin
   end;
   if Found < 0 then
     Exit;
-  if Table[Found].RVA = RelAddr then
-    Result := Format('%s!%s', [AInfo.ModuleName, Table[Found].Name])
+  if Cache.Table[Found].RVA = RelAddr then
+    Result := Format('%s!%s', [AInfo.ModuleName, Cache.Table[Found].Name])
   else
-    Result := Format('%s!%s+0x%x', [AInfo.ModuleName, Table[Found].Name, RelAddr - Table[Found].RVA]);
+    Result := Format('%s!%s+0x%x', [AInfo.ModuleName, Cache.Table[Found].Name, RelAddr - Cache.Table[Found].RVA]);
 end;
 
 {$IFDEF CPUX86}
@@ -8195,6 +8400,20 @@ begin
 end;
 {$ENDIF CPUX86}
 
+// Creates whatever part of the per-module state is missing: all of it at the
+// first init (and after a shutdown), only the gaps for a test seed.
+procedure STCreateState;
+begin
+  if GSTModuleSymbolsLock = nil then
+    GSTModuleSymbolsLock := TCriticalSection.Create;
+  if GSTModuleSymbols = nil then
+    GSTModuleSymbols := TDictionary<THandle, TSTModuleSymbols>.Create;
+  if GSTSymbolTables = nil then
+    GSTSymbolTables := TObjectList<TSTModuleSymbols>.Create(True);
+  if GSTExportTables = nil then
+    GSTExportTables := TDictionary<THandle, TSTExportCache>.Create;
+end;
+
 // One thread builds the state; any other thread arriving while it is being
 // built gives up its trace rather than read a half-initialized structure: a
 // missing trace beats a torn read. Returns True once the state is complete
@@ -8213,9 +8432,7 @@ begin
     Exit;
   try
     STInitCapture;
-    GSTModuleSymbolsLock := TCriticalSection.Create;
-    GSTModuleSymbols := TDictionary<THandle, TSTModuleSymbols>.Create;
-    GSTExportTables := TDictionary<THandle, TSTExportCache>.Create;
+    STCreateState;
     // A C++Builder executable does not set HInstance (it stays 0): the host
     // is then the process's own image.
     if HInstance <> 0 then
@@ -8497,34 +8714,44 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
+procedure STFinalizeState; forward;
+
 // Puts the symbol state back to never-initialized so a test can drive the
 // very first initialisation, which is the only moment the race exists.
 procedure EWTestResetStackTraceInit(AYieldBeforeClaim: Boolean);
-var
-  Pair: TPair<THandle, TSTModuleSymbols>;
 begin
   GSTTestYieldBeforeClaim := AYieldBeforeClaim;
   GSTLoadInFlight := 0;
   GSTLoadInFlightMax := 0;
   // Tests reset only where no resolver is running (the suite resets
   // sequentially): freeing the entries while a resolver holds a pointer
-  // would be a use-after-free. The dictionary shells go too, so state is
-  // genuinely back to never-initialized and init recreates them.
-  if GSTModuleSymbolsLock <> nil then
-  begin
-    GSTModuleSymbolsLock.Acquire;
-    try
-      if GSTModuleSymbols <> nil then
-        for Pair in GSTModuleSymbols do
-          Pair.Value.Free;
-      FreeAndNil(GSTExportTables);
-    finally
-      GSTModuleSymbolsLock.Release;
-    end;
-  end;
-  FreeAndNil(GSTModuleSymbols);
-  FreeAndNil(GSTModuleSymbolsLock);
+  // would be a use-after-free. It is the shutdown itself, so a test sees
+  // what the shutdown leaves; init recreates the state.
+  STFinalizeState;
   GSTInitState := ST_INIT_IDLE;
+end;
+
+constructor TSTModuleSymbols.Create;
+begin
+  inherited Create;
+  TInterlocked.Increment(GSTModuleSymbolsLive);
+end;
+
+destructor TSTModuleSymbols.Destroy;
+begin
+  TInterlocked.Decrement(GSTModuleSymbolsLive);
+  inherited;
+end;
+
+function EWTestModuleSymbolsLive: Integer;
+begin
+  Result := GSTModuleSymbolsLive;
+end;
+
+procedure EWTestSymbolsForModule(const AInfo: TSTModuleInfo);
+begin
+  STEnsureInit;
+  STSymbolsForModule(AInfo);
 end;
 
 // Highest number of threads ever inside a symbol-table build at once. Above
@@ -8541,15 +8768,10 @@ end;
 procedure EWTestSeedSymbols(ACount: Integer; AStep: NativeUInt; ACodeBase: NativeUInt);
 var
   I: Integer;
-  Entry, Old: TSTModuleSymbols;
+  Entry: TSTModuleSymbols;
 begin
   // A reset before the seed frees the lock and the dictionaries; recreate.
-  if GSTModuleSymbolsLock = nil then
-    GSTModuleSymbolsLock := TCriticalSection.Create;
-  if GSTModuleSymbols = nil then
-    GSTModuleSymbols := TDictionary<THandle, TSTModuleSymbols>.Create;
-  if GSTExportTables = nil then
-    GSTExportTables := TDictionary<THandle, TSTExportCache>.Create;
+  STCreateState;
   Entry := TSTModuleSymbols.Create;
   Entry.Module := HInstance;
   Entry.Base := ACodeBase;
@@ -8561,8 +8783,8 @@ begin
   GSTHostInfo.Base := ACodeBase;
   GSTModuleSymbolsLock.Acquire;
   try
-    if GSTModuleSymbols.TryGetValue(HInstance, Old) then
-      Old.Free;
+    // A seed it replaces is freed with every other table, at shutdown
+    GSTSymbolTables.Add(Entry);
     GSTModuleSymbols.AddOrSetValue(HInstance, Entry);
   finally
     GSTModuleSymbolsLock.Release;
@@ -8789,19 +9011,15 @@ end;
 
 {$IFDEF MSWINDOWS}
 // Frees the whole per-module symbol state. Runs from the finalization; no
-// trace is expected after that, so the published entries are simply dropped.
+// trace is expected after that: a thread still resolving one here would use
+// freed tables and a freed lock.
 procedure STFinalizeState;
-var
-  Pair: TPair<THandle, TSTModuleSymbols>;
 begin
   if GSTModuleSymbolsLock <> nil then
     GSTModuleSymbolsLock.Acquire;
   try
-    if GSTModuleSymbols <> nil then
-      for Pair in GSTModuleSymbols do
-        Pair.Value.Free;
-    GSTModuleSymbols.Free;
-    GSTModuleSymbols := nil;
+    FreeAndNil(GSTModuleSymbols);
+    FreeAndNil(GSTSymbolTables);
     FreeAndNil(GSTExportTables);
   finally
     if GSTModuleSymbolsLock <> nil then

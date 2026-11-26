@@ -44,6 +44,7 @@ const
   EW_ERR_EXCEPTION           = -4;
   EW_ERR_BUFFER_TOO_SMALL    = -5;
   EW_ERR_VERSION_MISMATCH    = -6;
+  EW_ERR_NOT_FOUND           = -7;  // ABI 6: ew_Event_GetExtra / ew_Event_RemoveExtra, no such key
 
   // --- Log levels (matches TEWLogLevel ordinals) ---
   EW_LOG_DEBUG   = 0;
@@ -51,6 +52,10 @@ const
   EW_LOG_WARNING = 2;
   EW_LOG_ERROR   = 3;
   EW_LOG_FATAL   = 4;
+
+  // --- Event kinds (ew_Event_GetKind) ---
+  EW_EVENT_KIND_LOG    = 0;
+  EW_EVENT_KIND_TIMING = 1;
 
   // --- Breadcrumb types (matches TBreadcrumbType ordinals) ---
   EW_BT_CLICK       = 0;
@@ -89,9 +94,18 @@ const
   // StructSize). Bump BOTH this and EW_DLL_ABI_VERSION when adding exports.
   // A genuinely breaking change would need a new compatibility strategy
   // (the forward-compatible `>=` check assumes additive-only evolution).
-  EW_IMPORT_ABI_VERSION = 5;
+  EW_IMPORT_ABI_VERSION = 6;
 
 type
+  // --- OnBeforeSend (ABI 6) ---
+  // Event is an opaque handle valid ONLY while the callback runs, on its thread: read and change
+  // it with the ew_Event_* functions; a kept handle returns EW_ERR_INVALID_PARAM. Accept comes in
+  // True (1): set it to False to discard the event. ew_Initialize(Ex) and ew_Shutdown are refused
+  // inside the callback. Context is Config.OnBeforeSendContext, untouched. Runs on the thread that logs, for
+  // every event, before the minimum level and sampling: keep it quick and thread-safe.
+  // "var Accept: LongBool" is passed as a pointer, the same as BOOL* in C.
+  TEWBeforeSendCallback = procedure(Event: Pointer; var Accept: LongBool; Context: Pointer); stdcall;
+
   // --- Config record (must match DLL exactly) ---
   PEWDLLConfig = ^TEWDLLConfig;
   TEWDLLConfig = packed record
@@ -108,6 +122,9 @@ type
     MaxPendingAgeDays: Integer;
     AnonymizeDeviceId: LongBool;     // ignored since ABI 5, kept so that the layout does not move
     DisableAnonymization: LongBool;  // ABI 5. 0 (default) = anonymized; non-zero = names and paths in clear
+    Disabled: LongBool;              // ABI 6. True = API works, nothing collected, written or sent; ApiKey may be nil
+    OnBeforeSend: TEWBeforeSendCallback;  // ABI 6. nil (default) = none
+    OnBeforeSendContext: Pointer;    // ABI 6. Passed back to OnBeforeSend untouched
   end;
 
   // --- Callback types ---
@@ -240,6 +257,17 @@ function ew_SetOnError(Callback: TEWErrorCallback): Integer; stdcall; external E
 function ew_SetOnLogsSent(Callback: TEWLogsSentCallback): Integer; stdcall; external EXEWATCH_DLL;
 function ew_SetOnDeviceInfoSent(Callback: TEWDeviceInfoSentCallback): Integer; stdcall; external EXEWATCH_DLL;
 
+// Event accessors (ABI 6), only inside OnBeforeSend
+function ew_Event_GetLevel(Event: Pointer): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_SetLevel(Event: Pointer; Level: Integer): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_GetMessage(Event: Pointer; Buffer: PWideChar; BufLen: Integer): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_SetMessage(Event: Pointer; Msg: PWideChar): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_GetTag(Event: Pointer; Buffer: PWideChar; BufLen: Integer): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_SetTag(Event: Pointer; Tag: PWideChar): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_GetKind(Event: Pointer): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_GetExtra(Event: Pointer; Key, Buffer: PWideChar; BufLen: Integer): Integer; stdcall; external EXEWATCH_DLL;
+function ew_Event_RemoveExtra(Event: Pointer; Key: PWideChar): Integer; stdcall; external EXEWATCH_DLL;
+
 {$ELSE}
 // ==========================================================================
 // DYNAMIC LOADING
@@ -298,6 +326,12 @@ type
   Tew_SetOnError = function(Callback: TEWErrorCallback): Integer; stdcall;
   Tew_SetOnLogsSent = function(Callback: TEWLogsSentCallback): Integer; stdcall;
   Tew_SetOnDeviceInfoSent = function(Callback: TEWDeviceInfoSentCallback): Integer; stdcall;
+  // Event accessors (ABI 6)
+  Tew_Event_GetInt = function(Event: Pointer): Integer; stdcall;
+  Tew_Event_SetLevel = function(Event: Pointer; Level: Integer): Integer; stdcall;
+  Tew_Event_GetString = function(Event: Pointer; Buffer: PWideChar; BufLen: Integer): Integer; stdcall;
+  Tew_Event_SetString = function(Event: Pointer; Value: PWideChar): Integer; stdcall;
+  Tew_Event_GetExtra = function(Event: Pointer; Key, Buffer: PWideChar; BufLen: Integer): Integer; stdcall;
 
 var
   // Lifecycle
@@ -354,6 +388,16 @@ var
   ew_SetOnError: Tew_SetOnError;
   ew_SetOnLogsSent: Tew_SetOnLogsSent;
   ew_SetOnDeviceInfoSent: Tew_SetOnDeviceInfoSent;
+  // Event accessors (ABI 6)
+  ew_Event_GetLevel: Tew_Event_GetInt;
+  ew_Event_SetLevel: Tew_Event_SetLevel;
+  ew_Event_GetMessage: Tew_Event_GetString;
+  ew_Event_SetMessage: Tew_Event_SetString;
+  ew_Event_GetTag: Tew_Event_GetString;
+  ew_Event_SetTag: Tew_Event_SetString;
+  ew_Event_GetKind: Tew_Event_GetInt;
+  ew_Event_GetExtra: Tew_Event_GetExtra;
+  ew_Event_RemoveExtra: Tew_Event_SetString;
 
 /// <summary>
 /// Loads the ExeWatch DLL. Returns True on success.
@@ -653,6 +697,15 @@ begin
   @ew_SetOnError := nil;
   @ew_SetOnLogsSent := nil;
   @ew_SetOnDeviceInfoSent := nil;
+  @ew_Event_GetLevel := nil;
+  @ew_Event_SetLevel := nil;
+  @ew_Event_GetMessage := nil;
+  @ew_Event_SetMessage := nil;
+  @ew_Event_GetTag := nil;
+  @ew_Event_SetTag := nil;
+  @ew_Event_GetKind := nil;
+  @ew_Event_GetExtra := nil;
+  @ew_Event_RemoveExtra := nil;
 end;
 
 function EWLoadDLL(const ADLLPath: WideString): Boolean;
@@ -723,6 +776,16 @@ begin
   @ew_SetOnError := GetProcAddress(GDLLHandle, 'ew_SetOnError');
   @ew_SetOnLogsSent := GetProcAddress(GDLLHandle, 'ew_SetOnLogsSent');
   @ew_SetOnDeviceInfoSent := GetProcAddress(GDLLHandle, 'ew_SetOnDeviceInfoSent');
+  // Event accessors (ABI 6)
+  @ew_Event_GetLevel := GetProcAddress(GDLLHandle, 'ew_Event_GetLevel');
+  @ew_Event_SetLevel := GetProcAddress(GDLLHandle, 'ew_Event_SetLevel');
+  @ew_Event_GetMessage := GetProcAddress(GDLLHandle, 'ew_Event_GetMessage');
+  @ew_Event_SetMessage := GetProcAddress(GDLLHandle, 'ew_Event_SetMessage');
+  @ew_Event_GetTag := GetProcAddress(GDLLHandle, 'ew_Event_GetTag');
+  @ew_Event_SetTag := GetProcAddress(GDLLHandle, 'ew_Event_SetTag');
+  @ew_Event_GetKind := GetProcAddress(GDLLHandle, 'ew_Event_GetKind');
+  @ew_Event_GetExtra := GetProcAddress(GDLLHandle, 'ew_Event_GetExtra');
+  @ew_Event_RemoveExtra := GetProcAddress(GDLLHandle, 'ew_Event_RemoveExtra');
 
   // Verify at least the critical exports were found
   Result := Assigned(ew_Initialize) and Assigned(ew_Shutdown) and Assigned(ew_Log);

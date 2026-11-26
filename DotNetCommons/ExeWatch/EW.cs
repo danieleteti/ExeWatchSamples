@@ -15,6 +15,8 @@ public static class EW
     // Logging
     public static void Log(LogLevel level, string message, string tag = "main", Dictionary<string, object>? extraData = null)
         => ExeWatchSdk.Log(level, message, tag, extraData);
+    public static void Log(LogLevel level, string message, string tag, Dictionary<string, object>? extraData, Exception? exception)
+        => ExeWatchSdk.Log(level, message, tag, extraData, exception);
     public static void Debug(string message, string tag = "main") => ExeWatchSdk.Debug(message, tag);
     public static void Info(string message, string tag = "main") => ExeWatchSdk.Info(message, tag);
     public static void Warning(string message, string tag = "main") => ExeWatchSdk.Warning(message, tag);

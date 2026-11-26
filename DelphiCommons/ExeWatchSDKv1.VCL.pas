@@ -50,6 +50,8 @@ var
 procedure TExeWatchVCLHook.ExceptionHandler(Sender: TObject; E: Exception);
 var
   ExtraData: TJSONObject;
+  Handed: TJSONObject;
+  Msg: string;
 begin
   // Log the exception if SDK is initialized
   if ExeWatchIsInitialized then
@@ -63,7 +65,12 @@ begin
       ExtraData.AddPair('stack_trace', GetLastExceptionStackTrace(E));
       {$ENDIF}
 
-      ExeWatch.Log(llError, 'GUI exception: ' + ExeWatch.ScrubUserPaths(E.Message), 'exception', ExtraData);
+      Msg := 'GUI exception: ' + ExeWatch.ScrubUserPaths(E.Message);
+      // Log owns the object from the call on, even when it raises: the except below
+      // frees it only if Log was never reached.
+      Handed := ExtraData;
+      ExtraData := nil;
+      ExeWatch.Log(llError, Msg, 'exception', Handed, E);
     except
       // Silently ignore errors during exception logging
       ExtraData.Free;
