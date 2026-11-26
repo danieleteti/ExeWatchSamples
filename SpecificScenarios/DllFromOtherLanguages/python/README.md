@@ -53,8 +53,8 @@ If all five pass, the DLL is genuinely language-agnostic — any language with a
 ```
 Loading .../ExeWatchSDKv1DLL_x64.dll
 Loaded. handle=0x...
-[axis 1+2] ew_GetABIVersion() = 5
-[axis 3]   ew_GetVersion rc=0, version='0.26.0'
+[axis 1+2] ew_GetABIVersion() = 6
+[axis 3]   ew_GetVersion rc=0, version='0.27.0'
 [axis 5]   ew_SetOnError rc=0
 [axis 4]   sizeof(TEWDLLConfig) = 72 bytes
 [axis 4]   ew_InitializeEx rc=0

@@ -128,7 +128,9 @@ def main() -> int:
     # --- Axes 1 + 2: stdcall + undecorated names ---
     abi = dll.ew_GetABIVersion()
     print(f'[axis 1+2] ew_GetABIVersion() = {abi}')
-    assert abi == 5, f'ABI mismatch: header expects 5, DLL reports {abi}'
+    # Forward-compatible, like the C loader: a newer DLL only adds exports and reads
+    # StructSize, so this ABI 5 layout keeps working with any DLL from ABI 5 on.
+    assert abi >= 5, f'DLL too old: this script needs ABI 5 or later, the DLL reports {abi}'
 
     # --- Axis 3: wchar_t* round-trip ---
     buf = create_unicode_buffer(128)

@@ -120,6 +120,12 @@ var
   LTraceId: string;
   LTotalMs: Double;
 begin
+  // ExeWatch starts only when bin\.env holds a key (see the .dpr): the webhook
+  // endpoint works without one, this demo does not.
+  if not ExeWatchIsInitialized then
+    Exit(StatusResponse(503, 'ExeWatch is not initialized: put exewatch.api.key=ew_win_your_key_here ' +
+      'in bin\.env and restart the server.'));
+
   EW.AddBreadcrumb('Trace demo request', 'trace');
 
   LTraceId := EW.StartTrace('HandleTraceDemo');

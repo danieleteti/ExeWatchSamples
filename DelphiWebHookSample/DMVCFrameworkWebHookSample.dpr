@@ -41,6 +41,7 @@ uses
   IdHTTPWebBrokerBridge,
   TaurusTLS,
   MVCFramework.Signal,
+  ExeWatchSDKv1,
   ControllerU in 'ControllerU.pas',
   WebModuleU in 'WebModuleU.pas' {MyWebModule: TWebModule};
 
@@ -158,7 +159,18 @@ begin
     end;
 {$ENDIF}
 
-    RunServer(dotEnv.Env('dmvc.server.port', 443));
+    // ExeWatch is needed only by /api/trace-demo: the webhook endpoint works
+    // without it. Put your key in bin\.env as exewatch.api.key=ew_win_...
+    if dotEnv.Env('exewatch.api.key', '') <> '' then
+      InitializeExeWatch(dotEnv.Env('exewatch.api.key', ''), 'WebHookSample')
+    else
+      LogW('exewatch.api.key is not set in .env: /api/trace-demo answers 503');
+    try
+      RunServer(dotEnv.Env('dmvc.server.port', 443));
+    finally
+      if ExeWatchIsInitialized then
+        FinalizeExeWatch;
+    end;
   except
     on E: Exception do
       LogF(E.ClassName + ': ' + E.Message);
