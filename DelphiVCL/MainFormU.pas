@@ -56,6 +56,10 @@ type
     grpThreadSafety: TGroupBox;
     btnConcurrentTimings: TButton;
     btnNestedTrace: TButton;
+    grpEventFilter: TGroupBox;
+    btnValidationError: TButton;
+    btnNoisyTag: TButton;
+    btnSensitiveData: TButton;
     procedure FormCreate(Sender: TObject);
     procedure btnDebugClick(Sender: TObject);
     procedure btnInfoClick(Sender: TObject);
@@ -76,6 +80,9 @@ type
     procedure btnCounter3Click(Sender: TObject);
     procedure btnConcurrentTimingsClick(Sender: TObject);
     procedure btnNestedTraceClick(Sender: TObject);
+    procedure btnValidationErrorClick(Sender: TObject);
+    procedure btnNoisyTagClick(Sender: TObject);
+    procedure btnSensitiveDataClick(Sender: TObject);
   private
     procedure Log(const AMessage: string);
     procedure OnEWError(const ErrorMessage: string);
@@ -88,7 +95,14 @@ var
 implementation
 
 uses
-  ExeWatchSDKv1;
+  System.JSON, ExeWatchSDKv1;
+
+type
+  /// <summary>
+  ///   An input error the user already saw on screen ("Item code not found"):
+  ///   the application raises it to show a message, it is not a bug.
+  /// </summary>
+  EValidationError = class(Exception);
 
 const
   // The key lives in a file named .env next to the executable, never in this
@@ -169,6 +183,47 @@ begin
 end;
 
 { ============================================================================
+  EVENT FILTER (OnBeforeSend), OPTIONAL. Decide what each event becomes.
+
+  The SDK calls this procedure for every event just before it is queued:
+  logs written by hand, exceptions caught by the VCL hook, and timings.
+  Set AAccept := False to discard the event; change Level, Message or Tag
+  to send it differently; remove pairs from ExtraData.
+
+  It runs on the thread that logs, before the minimum level and sampling,
+  so it must be quick and thread-safe: no UI, no Synchronize, no I/O.
+  A discarded event is not sent and does not count against the quota.
+  If it raises, the event is sent as it came in.
+
+  Prefer discarding to rewriting. Every change (level, message, tag, data)
+  moves the event away from what your code actually wrote, and that makes it
+  harder for an AI agent, through ExeWatch MCP, to trace the event back to
+  the line that produced it and to automate the fix. Change an event only
+  when you have a clear reason, as rule 1 does; never rewrite messages.
+
+  The three buttons of the "Event filter" box exercise the three rules.
+  ============================================================================ }
+procedure BeforeSend(AEvent: TEWEvent; var AAccept: Boolean);
+begin
+  // Timings pass through unchanged: the rules below are meant for logs.
+  if AEvent.Kind = ekTiming then
+    Exit;
+
+  // 1. Validation errors the user already saw on screen: keep them, as
+  //    warnings, so they stop counting as errors in alerts and health.
+  //    "is" is safe here: ExceptionObject is nil for logs written by hand.
+  if AEvent.ExceptionObject is EValidationError then
+    AEvent.Level := llWarning;
+
+  // 2. A tag whose events you do not want at all: discard them.
+  if AEvent.Tag = 'noise' then
+    AAccept := False;
+
+  // 3. A value the application should never have sent: remove the pair.
+  AEvent.ExtraData.RemovePair('card_number').Free;
+end;
+
+{ ============================================================================
   INITIALIZATION — REQUIRED
   InitializeExeWatch() is the only call you MUST make. Everything else
   (user identity, tags, custom device info, etc.) is optional.
@@ -202,6 +257,7 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   ApiKey: string;
+  Config: TExeWatchConfig;
 begin
   Randomize;
   Constraints.MaxWidth := Width;
@@ -224,7 +280,11 @@ begin
     Exit;
   end;
 
-  InitializeExeWatch(ApiKey, 'SampleCustomer');
+  // InitializeExeWatch(ApiKey, 'SampleCustomer') is enough; the config record
+  // is used here only to set the OPTIONAL event filter (see BeforeSend above).
+  Config := TExeWatchConfig.Create(ApiKey, 'SampleCustomer');
+  Config.OnBeforeSend := BeforeSend;
+  InitializeExeWatch(Config);
 
   // OPTIONAL — Get notified when the SDK encounters an error (e.g. network failure).
   // Useful for debugging integration issues. You can safely omit this in production.
@@ -740,6 +800,36 @@ begin
       Log('Trace failed: ' + E.Message);
     end;
   end;
+end;
+
+{ ============================================================================
+  EVENT FILTER: the three rules of BeforeSend, one button each.
+  ============================================================================ }
+
+procedure TMainForm.btnValidationErrorClick(Sender: TObject);
+begin
+  // Raised like any input check in a real form. The VCL hook records it as an
+  // Error and shows the usual message box; BeforeSend turns it into a Warning.
+  Log('Raising EValidationError: the dashboard shows it as a Warning');
+  raise EValidationError.Create('Item code not found');
+end;
+
+procedure TMainForm.btnNoisyTagClick(Sender: TObject);
+begin
+  EW.Warning('Cache miss on a cold start', 'noise');
+  Log('Warning with tag "noise" written: BeforeSend discards it, nothing is sent');
+end;
+
+procedure TMainForm.btnSensitiveDataClick(Sender: TObject);
+var
+  Extra: TJSONObject;
+begin
+  Extra := TJSONObject.Create;
+  Extra.AddPair('order_id', '1042');
+  Extra.AddPair('card_number', '0000 0000 0000 0000');
+  // Log takes ownership of Extra and frees it.
+  EW.Log(llInfo, 'Payment accepted', 'payments', Extra);
+  Log('Info "Payment accepted" sent with order_id only: BeforeSend removed card_number');
 end;
 
 { Clear Log }
