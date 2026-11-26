@@ -148,7 +148,23 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   Buf: array[0..63] of WideChar;
+  DllNamePart: String;
 begin
+  {$IFDEF EW_DYNAMIC_LOAD}
+  DllNamePart := 'ExeWatchSDKv1DLL';
+  {$IFDEF WIN32}
+  Caption := Caption + ' (32-bit)';
+  DllNamePart := DllNamePart + '.dll';
+  {$ENDIF}
+  {$IFDEF WIN64}
+  Caption := Caption + ' (64-bit)';
+  DllNamePart := DllNamePart + '_x64.dll';
+  {$ENDIF}
+
+  EWLoadDLL('..\DLLSDKCommons\' + DllNamePart);
+  Caption := Caption + ' - DLL loaded: ' + DllNamePart;
+  {$ENDIF}
+
   Randomize;
   Constraints.MaxWidth := Width;
   Memo1.Clear;

@@ -3,7 +3,7 @@ object MainForm: TMainForm
   Top = 0
   BorderStyle = bsDialog
   Caption = 'ExeWatch :: DLL SDK Sample'
-  ClientHeight = 568
+  ClientHeight = 582
   ClientWidth = 704
   Color = clBtnFace
   Font.Charset = DEFAULT_CHARSET
@@ -16,11 +16,11 @@ object MainForm: TMainForm
   OnDestroy = FormDestroy
   DesignSize = (
     704
-    568)
+    582)
   TextHeight = 15
   object lblLog: TLabel
     Left = 8
-    Top = 379
+    Top = 403
     Width = 63
     Height = 15
     Caption = 'Activity Log'
@@ -219,7 +219,7 @@ object MainForm: TMainForm
   end
   object btnClearLog: TButton
     Left = 632
-    Top = 369
+    Top = 393
     Width = 64
     Height = 25
     Caption = 'Clear'
@@ -228,18 +228,18 @@ object MainForm: TMainForm
   end
   object btnNestedTrace: TButton
     Left = 8
-    Top = 369
+    Top = 370
     Width = 320
     Height = 25
     Caption = 'Nested Trace (profiler tree)'
-    TabOrder = 8
+    TabOrder = 9
     OnClick = btnNestedTraceClick
   end
   object Memo1: TMemo
     Left = 8
-    Top = 400
+    Top = 424
     Width = 688
-    Height = 160
+    Height = 150
     Anchors = [akLeft, akTop, akRight, akBottom]
     Font.Charset = DEFAULT_CHARSET
     Font.Color = clWindowText

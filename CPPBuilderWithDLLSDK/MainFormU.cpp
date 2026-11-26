@@ -451,16 +451,18 @@ void __fastcall TMainForm::btnConcurrentTimingsClick(TObject *Sender)
 	Log("Spawning 8 threads that all call ew_StartTiming(" +
 		QuotedStr(TIMING_ID) + ")");
 
-	HANDLE gate = CreateEvent(nullptr, TRUE /*manual-reset*/, FALSE, nullptr);
-	if (gate == nullptr) {
+	HANDLE gate = CreateEvent(NULL, TRUE /*manual-reset*/, FALSE, NULL);
+	if (gate == NULL) {
 		Log("CreateEvent failed");
 		return;
 	}
 
-	std::vector<TConcurrentTimingWorker*> workers(THREAD_COUNT);
-	std::vector<TimingWorkerResult>       results(THREAD_COUNT, {-1.0, false});
+	TConcurrentTimingWorker *workers[THREAD_COUNT];
+	TimingWorkerResult       results[THREAD_COUNT];
 
 	for (int i = 0; i < THREAD_COUNT; i++) {
+		results[i].Duration = -1.0;
+		results[i].EndedOk  = false;
 		workers[i] = new TConcurrentTimingWorker(
 			TIMING_ID, 50 + i * 10, gate, &results[i]);
 		workers[i]->Start();
