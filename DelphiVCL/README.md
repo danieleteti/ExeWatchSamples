@@ -28,6 +28,7 @@ The key deliberately does not live in the source. `bin\` is gitignored, so a key
 - **User Identity** — associates a user (id, email, name) with all subsequent events
 - **Tags** — attaches key-value metadata to events
 - **Metrics** — increments a counter and records a gauge value
+- **Event filter (OnBeforeSend)**: an input error raised as `EValidationError` reaches the dashboard as a Warning (the message box still appears), a warning tagged `noise` is discarded, and a `card_number` pair is removed from the extra data before sending
 
 **Step 5** — Open the ExeWatch dashboard to see your logs, timings, and exceptions appear in real time.
 
@@ -80,3 +81,32 @@ EW.RecordGauge('active_sessions', 42);
 ```
 
 Logs are persisted to disk before being sent, so nothing is lost even if the app crashes.
+
+## Event filter (OnBeforeSend)
+
+`TExeWatchConfig.OnBeforeSend` is called for every event just before it is queued: logs written by hand, exceptions caught by the VCL hook, and timings. The sample sets it in `FormCreate` and implements it in `BeforeSend` (`MainFormU.pas`):
+
+```pascal
+procedure BeforeSend(AEvent: TEWEvent; var AAccept: Boolean);
+begin
+  // Timings pass through unchanged: the rules below are meant for logs.
+  if AEvent.Kind = ekTiming then
+    Exit;
+
+  if AEvent.ExceptionObject is EValidationError then
+    AEvent.Level := llWarning;
+
+  if AEvent.Tag = 'noise' then
+    AAccept := False;
+
+  AEvent.ExtraData.RemovePair('card_number').Free;
+end;
+
+Config := TExeWatchConfig.Create(ApiKey, 'SampleCustomer');
+Config.OnBeforeSend := BeforeSend;
+InitializeExeWatch(Config);
+```
+
+Use it mainly to **not send** what you do not need. A discarded event costs nothing and does not count against the quota. Change an event only with a clear reason: every change moves it away from what your code wrote, which makes it harder for an AI agent working through ExeWatch MCP to trace it back to the source and automate the fix.
+
+The callback runs on the thread that logs, before the minimum level and sampling: keep it quick, with no UI and no I/O. If it raises, the event is sent as it came in.
