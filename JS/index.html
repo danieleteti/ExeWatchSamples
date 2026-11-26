@@ -247,6 +247,18 @@
     </div>
   </div>
 
+  <!-- Event filter -->
+  <div class="section">
+    <h2>Event filter (beforeSend)</h2>
+    <p>Every event goes through <code>beforeSend</code> (in <code>window.ewConfig</code> below) before it is queued. Each button exercises one of its rules.</p>
+    <div class="btn-row">
+      <button class="btn-action" onclick="throwValidationError()">Validation Error (sent as Warning)</button>
+      <button class="btn-action" onclick="sendNoiseTag()">Tag "noise" (discarded)</button>
+      <button class="btn-action" onclick="makeBrowserNoise()">Browser Noise (discarded)</button>
+      <button class="btn-action" onclick="sendCardNumber()">Card Number (key removed)</button>
+    </div>
+  </div>
+
   <!-- Log output -->
   <div class="log-header">
     <h2>Local Log</h2>
@@ -274,17 +286,77 @@
                              (default: 1.0 = 100%). Errors/fatal always sent.
       batchSize   (optional) Events per batch (default: 10).
       flushInterval (optional) Auto-flush interval in ms (default: 5000).
+      beforeSend  (optional) Event filter, see below.
 
     After the SDK loads, the global "ew" object is available for all calls.
     Full docs: https://exewatch.com/ui/docs
     =====================================================================
+
+    EVENT FILTER (beforeSend), OPTIONAL. Decide what each event becomes.
+
+    The SDK calls it for every event just before it is queued: logs,
+    uncaught errors, failed resources, and timings. Return false to discard
+    the event; change event.level, event.message or event.tag to send it
+    differently; delete keys from event.extraData. event.error is the Error
+    behind an uncaught error or a rejection, null for a log you write.
+
+    It runs before the minimum level and sampling, so keep it quick. A
+    discarded event is not sent and does not count against the quota. If it
+    throws, the event is sent as it came in.
+
+    Prefer discarding to rewriting. Every change (level, message, tag, data)
+    moves the event away from what your code actually wrote, and that makes
+    it harder for an AI agent, through ExeWatch MCP, to trace the event back
+    to the line that produced it and to automate the fix. Change an event
+    only when you have a clear reason, as rule 4 does.
+    =====================================================================
   -->
   <script>
+    // An input error the user already saw on screen ("Item code not found"):
+    // the page throws it to show a message, it is not a bug.
+    class ValidationError extends Error {
+      constructor(message) {
+        super(message);
+        this.name = 'ValidationError';
+      }
+    }
+
     window.ewConfig = {
       apiKey: 'YOUR_API_KEY_HERE',   // REQUIRED — replace with your key
       customerId: 'SampleCustomer',  // REQUIRED — your customer/tenant id
       appVersion: '1.0.0',           // OPTIONAL — shown in the dashboard
-      debug: true                    // OPTIONAL — logs SDK internals to console
+      debug: true,                   // OPTIONAL — logs SDK internals to console
+
+      // OPTIONAL: the event filter described above.
+      beforeSend: function (event) {
+        // 1. Timings pass through unchanged: the rules below are meant for logs.
+        if (event.kind === 'timing') return true;
+
+        // 2. A tag whose events you do not want at all: discard them.
+        if (event.tag === 'noise') return false;
+
+        // 3. Browser noise, not a bug of this page:
+        //    - a harmless layout warning some browsers raise as an error;
+        if (/ResizeObserver loop/.test(event.message)) return false;
+        //    - an error from a script of another origin, which the browser
+        //      reports with no message, file or stack;
+        if (/^Script error\.?/.test(event.message)) return false;
+        //    - an error thrown by a browser extension;
+        var where = (event.error && event.error.stack) || event.extraData.stack_trace || event.extraData.source || '';
+        if (/-extension:\/\//.test(where)) return false;
+        //    - an image, script or stylesheet of another site that failed to load.
+        if (event.tag === 'resource' && event.extraData.url &&
+            new URL(event.extraData.url, location.href).origin !== location.origin) return false;
+
+        // 4. The only change: an input error the user already saw on screen is
+        //    not a bug. Keep it, as a warning, so it stops counting as an
+        //    error in alerts and health.
+        if (event.error instanceof ValidationError) event.level = 'warning';
+
+        // 5. A value that must never leave the browser: remove the key.
+        delete event.extraData.card_number;
+        return true;
+      }
     };
   </script>
   <script src="https://exewatch.com/static/js/exewatch.v1.min.js"></script>
@@ -523,6 +595,37 @@
     function flushDemoMetrics() {
       ew.flushMetrics();
       log('info', 'Metrics flushed to ExeWatch');
+    }
+
+    // ── Event filter: one button per rule of beforeSend ───────────────
+    function throwValidationError() {
+      log('action', 'Throwing an uncaught ValidationError: the dashboard shows it as a Warning');
+      // Thrown outside the click handler so it reaches window.onerror uncaught,
+      // like an input check deep in a real page.
+      setTimeout(function () { throw new ValidationError('Item code not found'); });
+    }
+
+    function sendNoiseTag() {
+      ew.warning('Cache miss on a cold start', 'noise');
+      log('info', 'Warning with tag "noise" written: beforeSend discards it, nothing is sent');
+    }
+
+    function makeBrowserNoise() {
+      // What the browser does on its own, reproduced here: none of it is sent.
+      setTimeout(function () { throw new Error('ResizeObserver loop completed with undelivered notifications.'); });
+      // A cross-origin script error reaches window.onerror as "Script error." with no details.
+      window.onerror('Script error.', '', 0, 0, null);
+      // An image of another site that does not load (.invalid never resolves).
+      var img = document.createElement('img');
+      img.src = 'https://cdn.example.invalid/banner.png';
+      img.style.display = 'none';
+      document.body.appendChild(img);
+      log('info', 'ResizeObserver warning, "Script error." and a failed third-party image: beforeSend discards all three');
+    }
+
+    function sendCardNumber() {
+      ew.info('Payment accepted', 'payments', { order_id: '1042', card_number: '0000 0000 0000 0000' });
+      log('info', 'Info "Payment accepted" sent with order_id only: beforeSend removed card_number');
     }
 
     // ── API key check ─────────────────────────────────────────────────

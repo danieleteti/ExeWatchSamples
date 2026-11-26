@@ -22,7 +22,7 @@ window.ewConfig = {
 
 **Step 2** — Open `index.html` in your browser (double-click the file, or use a local server).
 
-**Step 3** — Click the buttons to try each feature: Logging, Timing, Breadcrumbs + Error, User Identity, Tags, Metrics.
+**Step 3** — Click the buttons to try each feature: Logging, Timing, Breadcrumbs + Error, User Identity, Tags, Metrics, Event filter.
 
 **Step 4** — Open the ExeWatch dashboard to see your events arrive in real time.
 
@@ -62,3 +62,30 @@ ew.setTag('environment', 'production');
 ew.incrementCounter('page_views', 1, 'sample');
 ew.recordGauge('cart_items', 5, 'sample');
 ```
+
+## Event filter (beforeSend)
+
+`ewConfig.beforeSend` is called for every event just before it is queued: logs, uncaught errors, failed resources and timings. The sample defines it in `window.ewConfig` in `index.html`:
+
+```javascript
+beforeSend: function (event) {
+  if (event.kind === 'timing') return true;                // timings pass through unchanged
+  if (event.tag === 'noise') return false;                 // a tag you do not want at all
+
+  // Browser noise, not a bug of this page
+  if (/ResizeObserver loop/.test(event.message)) return false;
+  if (/^Script error\.?/.test(event.message)) return false;  // cross-origin script, no details
+  var where = (event.error && event.error.stack) || event.extraData.stack_trace || event.extraData.source || '';
+  if (/-extension:\/\//.test(where)) return false;          // thrown by a browser extension
+  if (event.tag === 'resource' && event.extraData.url &&
+      new URL(event.extraData.url, location.href).origin !== location.origin) return false;  // another site's file
+
+  if (event.error instanceof ValidationError) event.level = 'warning';  // the only change
+  delete event.extraData.card_number;                      // a value that must not leave the browser
+  return true;
+}
+```
+
+The **Event filter** buttons exercise each rule: an uncaught `ValidationError` reaches the dashboard as a Warning, a warning tagged `noise` is discarded, the browser noise button (a ResizeObserver warning, a `Script error.` and a failed image of another site) sends nothing, and `Payment accepted` arrives without `card_number`.
+
+Use the filter mainly to **not send** what you do not need: a discarded event costs nothing and does not count against the quota. Change an event only with a clear reason: every change moves it away from what your code wrote, which makes it harder for an AI agent working through ExeWatch MCP to trace it back to the source and automate the fix. If the callback throws, the event is sent as it came in.
