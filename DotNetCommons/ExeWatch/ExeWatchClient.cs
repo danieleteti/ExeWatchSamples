@@ -239,18 +239,7 @@ public sealed class ExeWatchClient : IDisposable
                 _shutdownEvent.Wait(waitMs);
 
                 if (_shutdown)
-                {
-                    // Final persist & send on shutdown
-                    PersistBuffer();
-                    PersistMetrics();
-                    pendingFiles = _fileQueue.GetAllPendingFiles();
-                    foreach (var file in pendingFiles)
-                    {
-                        if (!SendFileToServer(file))
-                            break;
-                    }
-                    break;
-                }
+                    break; // the final persist & send follows the loop
 
                 // 3. Persist buffer if flush interval elapsed
                 if (MillisecondsSince(lastFlushTime) >= GetEffectiveFlushInterval())
@@ -292,6 +281,24 @@ public sealed class ExeWatchClient : IDisposable
                 _logger.Log($"ERROR | Shipper loop: {ex.Message}");
                 _shutdownEvent.Wait(1000);
             }
+        }
+
+        // Final persist & send on shutdown. Here, after the loop, because Shutdown can arrive
+        // anywhere in it: in the middle of a send the loop ends at "if (_shutdown) break" without
+        // passing through the wait, and the logs of the buffer stayed on disk until the next start.
+        try
+        {
+            PersistBuffer();
+            PersistMetrics();
+            foreach (var file in _fileQueue.GetAllPendingFiles())
+            {
+                if (!SendFileToServer(file))
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Log($"ERROR | Final send on shutdown: {ex.Message}");
         }
 
         _flushDoneEvent.Set();
