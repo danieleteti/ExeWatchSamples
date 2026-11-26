@@ -17,6 +17,7 @@ using ExeWatch.Config;
 //    5. Breadcrumbs for error context
 //    6. Custom metrics (counters and gauges)
 //    7. Custom device info
+//    8. Event filter (OnBeforeSend)
 //
 //  Prerequisites:
 //    - .NET 8.0 or later
@@ -42,13 +43,15 @@ if (ApiKey == "ew_win_YOUR_API_KEY_HERE")
     Console.WriteLine("You can find your API key in the ExeWatch dashboard: https://exewatch.com");
     Console.ResetColor();
     Console.WriteLine("\nPress any key to exit.");
-    Console.ReadKey();
+    if (!Console.IsInputRedirected) Console.ReadKey();
     return;
 }
 
 var config = new ExeWatchConfig(ApiKey, CustomerId)
 {
-    AppVersion = "1.0.0-console-demo"
+    AppVersion = "1.0.0-console-demo",
+    // OPTIONAL: the event filter, see BeforeSend at the end of this file.
+    OnBeforeSend = BeforeSend
 };
 
 ExeWatchSdk.Initialize(config);
@@ -197,6 +200,29 @@ EW.SendCustomDeviceInfo();
 Console.WriteLine("  Custom device info queued.");
 
 // -------------------------------------------------------
+// 9b. EVENT FILTER (OnBeforeSend)
+//    One event for each rule of BeforeSend (end of file).
+// -------------------------------------------------------
+Console.WriteLine("\nEvent filter (OnBeforeSend)...");
+
+// An input error the user already saw: sent as a Warning (rule 4).
+try { throw new ValidationException("Item code not found"); }
+catch (ValidationException ex) { EW.ErrorWithException(ex, "input"); }
+
+// A tag the app does not want at all: discarded, nothing is sent (rule 2).
+EW.Warning("Cache miss on a cold start", "noise");
+
+// An operation the user cancelled: discarded, it is not a failure (rule 3).
+try { throw new OperationCanceledException("Report cancelled by the user"); }
+catch (OperationCanceledException ex) { EW.ErrorWithException(ex, "reports"); }
+
+// A value that must not leave the machine: sent without card_number (rule 5).
+EW.Log(LogLevel.Info, "Payment accepted", "payments",
+    new Dictionary<string, object> { ["order_id"] = "1042", ["card_number"] = "0000 0000 0000 0000" });
+
+Console.WriteLine("  Validation error sent as Warning, 'noise' and the cancellation discarded, card_number removed.");
+
+// -------------------------------------------------------
 // 10. SHUTDOWN
 //     Always shut down the SDK before exiting. This
 //     flushes any remaining logs to the server.
@@ -206,4 +232,51 @@ Console.WriteLine("\nAll done. Shutting down SDK...");
 
 ExeWatchSdk.Shutdown();
 Console.WriteLine("SDK shut down. Press any key to exit.");
-Console.ReadKey();
+if (!Console.IsInputRedirected) Console.ReadKey();
+
+// -------------------------------------------------------
+// EVENT FILTER (OnBeforeSend), OPTIONAL. Decide what each event becomes.
+//
+// The SDK calls it for every event just before it is queued: logs and
+// timings. Return false to discard the event; change Level, Message or Tag
+// to send it differently; remove keys from ExtraData.
+//
+// It runs on the thread that logs, before the minimum level and sampling,
+// so keep it quick and thread-safe: no UI, no I/O. A discarded event is not
+// sent and does not count against the quota. If it throws, the event is
+// sent as it came in.
+//
+// Prefer discarding to rewriting. Every change (level, message, tag, data)
+// moves the event away from what your code actually wrote, and that makes
+// it harder for an AI agent, through ExeWatch MCP, to trace the event back
+// to the line that produced it and to automate the fix. Change an event
+// only when you have a clear reason, as rule 4 does.
+// -------------------------------------------------------
+static bool BeforeSend(ExeWatchEvent evt)
+{
+    // 1. Timings pass through unchanged: the rules below are meant for logs.
+    if (evt.Kind == ExeWatchEventKind.Timing)
+        return true;
+
+    // 2. A tag whose events you do not want at all: discard them.
+    if (evt.Tag == "noise")
+        return false;
+
+    // 3. Platform noise: an operation the user cancelled is not a failure.
+    if (evt.Exception is OperationCanceledException)
+        return false;
+
+    // 4. The only change: an input error the user already saw on screen is
+    //    not a bug. Keep it, as a warning, so it stops counting as an error
+    //    in alerts and health.
+    if (evt.Exception is ValidationException)
+        evt.Level = LogLevel.Warning;
+
+    // 5. A value that must never leave the machine: remove the key.
+    evt.ExtraData.Remove("card_number");
+    return true;
+}
+
+// An input error the user already saw on screen: the application throws it
+// to show a message, it is not a bug.
+class ValidationException(string message) : Exception(message);
