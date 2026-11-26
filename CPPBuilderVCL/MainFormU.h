@@ -45,6 +45,10 @@ __published:
 	TGroupBox *grpThreadSafety;
 	TButton *btnConcurrentTimings;
 	TButton *btnNestedTrace;
+	TGroupBox *grpEventFilter;
+	TButton *btnValidationError;
+	TButton *btnNoisyTag;
+	TButton *btnSensitiveData;
 
 	void __fastcall FormCreate(TObject *Sender);
 	void __fastcall btnDebugClick(TObject *Sender);
@@ -66,6 +70,9 @@ __published:
 	void __fastcall btnClearLogClick(TObject *Sender);
 	void __fastcall btnConcurrentTimingsClick(TObject *Sender);
 	void __fastcall btnNestedTraceClick(TObject *Sender);
+	void __fastcall btnValidationErrorClick(TObject *Sender);
+	void __fastcall btnNoisyTagClick(TObject *Sender);
+	void __fastcall btnSensitiveDataClick(TObject *Sender);
 
 private:
 	void Log(const String &AMessage);

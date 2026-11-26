@@ -32,6 +32,7 @@ The key deliberately does not live in the source. `bin\` is gitignored, so a key
 - **Metrics** — increments counters and records a gauge value; two periodic gauges (memory, free disk) report on their own every 30 seconds
 - **Thread safety** — eight threads time the same operation at once
 - **Nested trace** — a profiler-style tree of nested timings
+- **Event filter (OnBeforeSend)**: an input error thrown as `EValidationError` reaches the dashboard as a Warning (the message box still appears), a warning tagged `noise` is discarded, and a `card_number` pair is removed from the extra data before sending
 
 **Step 5** — Open the ExeWatch dashboard to see your logs, timings, and exceptions appear in real time.
 
@@ -89,3 +90,37 @@ EW()->RecordGauge("active_sessions", 42);
 - An exception raised with a C++ `throw` reaches ExeWatch with its message, class, breadcrumbs, user and tags, but **without a stack trace** yet. Exceptions raised by the Delphi/RTL code have one.
 
 Logs are persisted to disk before being sent, so nothing is lost even if the app crashes.
+
+## Event filter (OnBeforeSend) and Disabled
+
+`TExeWatchConfig::OnBeforeSend` is called for every event just before it is queued: logs written by hand, exceptions caught by the VCL hook, and timings. In C++ it is an object implementing the `TEWBeforeSendCallback` interface, like the periodic gauges: a `TCppInterfacedObject<TEWBeforeSendCallback>` with an `Invoke` method. The sample implements it in `TBeforeSend` (`MainFormU.cpp`) and sets it in `FormCreate`:
+
+```cpp
+class TBeforeSend : public TCppInterfacedObject<TEWBeforeSendCallback>
+{
+public:
+	void __fastcall Invoke(TEWEvent *AEvent, bool &AAccept)
+	{
+		if (AEvent->Kind == ekTiming)
+			return;
+		if (AEvent->Tag == "noise")
+		{
+			AAccept = false;
+			return;
+		}
+		if (dynamic_cast<EValidationError*>(AEvent->ExceptionObject) != NULL)
+			AEvent->Level = llWarning;
+		delete AEvent->ExtraData->RemovePair("card_number");
+	}
+};
+
+TExeWatchConfig Config = TExeWatchConfig::Create(ApiKey, "SampleCustomer");
+Config.Disabled = Disabled;
+_di_TEWBeforeSendCallback Filter = new TBeforeSend();
+Config.OnBeforeSend = Filter;
+InitializeExeWatch(Config);
+```
+
+Use the filter mainly to **not send** what you do not need: a discarded event costs nothing and does not count against the quota. Change an event only with a clear reason: every change moves it away from what your code wrote, which makes it harder for an AI agent working through ExeWatch MCP to trace it back to the source and automate the fix. The callback runs on the thread that logs, before the minimum level and sampling: keep it quick, with no UI and no I/O.
+
+**Disabled.** Put `exewatch.disabled=true` in `bin\.env` (the key can then be left out) and run the sample: every `EW()` call works and does nothing, no thread starts, no file is written and nothing is sent. In your own application set `Config.Disabled = true` in the builds that must not report, for example under `_DEBUG`.

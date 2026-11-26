@@ -39,6 +39,8 @@ TMainForm *MainForm;
 // key that eventually gets committed; the output folder is gitignored, so a
 // key put there cannot reach a commit.
 static const wchar_t* const API_KEY_SETTING = L"exewatch.api.key";
+// exewatch.disabled=true in the same file turns on Disabled (see FormCreate).
+static const wchar_t* const DISABLED_SETTING = L"exewatch.disabled";
 
 // Reads one setting from the .env file beside the executable. Deliberately
 // tiny: key=value, blank lines and lines starting with # ignored.
@@ -113,6 +115,65 @@ public:
 	double __fastcall Invoke() { return GetDiskFreeGB(); }
 };
 
+// An input error the user already saw on screen ("Item code not found"):
+// the application throws it to show a message, it is not a bug.
+class EValidationError : public Exception
+{
+public:
+	__fastcall EValidationError(const String AMessage) : Exception(AMessage) {}
+};
+
+//---------------------------------------------------------------------------
+// EVENT FILTER (OnBeforeSend), OPTIONAL. Decide what each event becomes.
+//
+// The SDK calls Invoke for every event just before it is queued: logs
+// written by hand, exceptions caught by the VCL hook, and timings. Set
+// AAccept = false to discard the event; change Level, Message or Tag to send
+// it differently; remove pairs from ExtraData. In C++ the callback is an
+// object implementing the TEWBeforeSendCallback interface, like the gauges
+// above; the SDK keeps its own reference.
+//
+// It runs on the thread that logs, before the minimum level and sampling, so
+// it must be quick and thread-safe: no UI, no Synchronize, no I/O. A
+// discarded event is not sent and does not count against the quota. If it
+// throws, the event is sent as it came in.
+//
+// Prefer discarding to rewriting. Every change (level, message, tag, data)
+// moves the event away from what your code actually wrote, and that makes it
+// harder for an AI agent, through ExeWatch MCP, to trace the event back to
+// the line that produced it and to automate the fix. Change an event only
+// when you have a clear reason, as the validation rule does.
+//
+// The three buttons of the "Event filter" box exercise the rules.
+//---------------------------------------------------------------------------
+class TBeforeSend : public TCppInterfacedObject<TEWBeforeSendCallback>
+{
+public:
+	void __fastcall Invoke(TEWEvent *AEvent, bool &AAccept)
+	{
+		// Timings pass through unchanged: the rules below are meant for logs.
+		if (AEvent->Kind == ekTiming)
+			return;
+
+		// A tag whose events you do not want at all: discard them.
+		if (AEvent->Tag == "noise")
+		{
+			AAccept = false;
+			return;
+		}
+
+		// The only change: validation errors the user already saw on screen.
+		// Keep them, as warnings, so they stop counting as errors in alerts
+		// and health. ExceptionObject is NULL for logs written by hand, and
+		// dynamic_cast of NULL is NULL.
+		if (dynamic_cast<EValidationError*>(AEvent->ExceptionObject) != NULL)
+			AEvent->Level = llWarning;
+
+		// A value the application should never have sent: remove the pair.
+		delete AEvent->ExtraData->RemovePair("card_number");
+	}
+};
+
 //---------------------------------------------------------------------------
 __fastcall TMainForm::TMainForm(TComponent* Owner) : TForm(Owner)
 {
@@ -152,7 +213,12 @@ void __fastcall TMainForm::FormCreate(TObject *Sender)
 	// REQUIRED - your API key from https://exewatch.com, in bin\.env
 	// -----------------------------------------------------------------
 	String ApiKey = EnvSetting(API_KEY_SETTING);
-	if (ApiKey.IsEmpty())
+	// OPTIONAL - Disabled: every EW() call works and does nothing; no thread
+	// starts, no file is written, nothing is sent, and no API key is needed.
+	// Meant for builds that must not report, e.g. Config.Disabled = true under
+	// _DEBUG. Here it comes from exewatch.disabled=true in bin\.env.
+	bool Disabled = SameText(EnvSetting(DISABLED_SETTING), "true");
+	if (ApiKey.IsEmpty() && !Disabled)
 	{
 		ShowMessage(
 			String("API Key Not Configured") + sLineBreak + sLineBreak +
@@ -164,7 +230,13 @@ void __fastcall TMainForm::FormCreate(TObject *Sender)
 		return;
 	}
 
-	InitializeExeWatch(ApiKey, "SampleCustomer");
+	// InitializeExeWatch(ApiKey, "SampleCustomer") is enough; the config record
+	// is used here for the OPTIONAL event filter (TBeforeSend above) and Disabled.
+	TExeWatchConfig Config = TExeWatchConfig::Create(ApiKey, "SampleCustomer");
+	Config.Disabled = Disabled;
+	_di_TEWBeforeSendCallback Filter = new TBeforeSend();
+	Config.OnBeforeSend = Filter;
+	InitializeExeWatch(Config);
 
 	// OPTIONAL - Get notified when the SDK encounters an error (e.g. network failure).
 	// Useful for debugging integration issues. You can safely omit this in production.
@@ -635,6 +707,33 @@ void __fastcall TMainForm::btnNestedTraceClick(TObject *Sender)
 		EW()->EndTrace();  // always close the trace, even on failure
 		Log("Trace failed: " + E.Message);
 	}
+}
+
+//---------------------------------------------------------------------------
+// EVENT FILTER: the rules of TBeforeSend, one button each.
+//---------------------------------------------------------------------------
+void __fastcall TMainForm::btnValidationErrorClick(TObject *Sender)
+{
+	// Thrown like any input check in a real form. The VCL hook records it as an
+	// Error and shows the usual message box; TBeforeSend turns it into a Warning.
+	Log("Throwing EValidationError: the dashboard shows it as a Warning");
+	throw EValidationError("Item code not found");
+}
+
+void __fastcall TMainForm::btnNoisyTagClick(TObject *Sender)
+{
+	EW()->Warning("Cache miss on a cold start", "noise");
+	Log("Warning with tag \"noise\" written: TBeforeSend discards it, nothing is sent");
+}
+
+void __fastcall TMainForm::btnSensitiveDataClick(TObject *Sender)
+{
+	TJSONObject *Extra = new TJSONObject();
+	Extra->AddPair("order_id", "1042");
+	Extra->AddPair("card_number", "0000 0000 0000 0000");
+	// Log takes ownership of Extra and frees it.
+	EW()->Log(llInfo, "Payment accepted", "payments", Extra);
+	Log("Info \"Payment accepted\" sent with order_id only: TBeforeSend removed card_number");
 }
 
 //---------------------------------------------------------------------------

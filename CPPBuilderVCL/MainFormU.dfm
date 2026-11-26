@@ -3,7 +3,7 @@ object MainForm: TMainForm
   Top = 0
   BorderStyle = bsDialog
   Caption = 'ExeWatch :: C++Builder VCL Sample'
-  ClientHeight = 644
+  ClientHeight = 720
   ClientWidth = 704
   Color = clBtnFace
   Font.Charset = DEFAULT_CHARSET
@@ -15,11 +15,11 @@ object MainForm: TMainForm
   OnCreate = FormCreate
   DesignSize = (
     704
-    644)
+    720)
   TextHeight = 15
   object lblLog: TLabel
     Left = 8
-    Top = 455
+    Top = 531
     Width = 63
     Height = 15
     Caption = 'Activity Log'
@@ -242,9 +242,44 @@ object MainForm: TMainForm
       OnClick = btnNestedTraceClick
     end
   end
+  object grpEventFilter: TGroupBox
+    Left = 8
+    Top = 446
+    Width = 688
+    Height = 70
+    Caption = ' Event filter (OnBeforeSend) '
+    TabOrder = 10
+    object btnValidationError: TButton
+      Left = 16
+      Top = 26
+      Width = 210
+      Height = 33
+      Caption = 'Validation Error (sent as Warning)'
+      TabOrder = 0
+      OnClick = btnValidationErrorClick
+    end
+    object btnNoisyTag: TButton
+      Left = 239
+      Top = 26
+      Width = 210
+      Height = 33
+      Caption = 'Tag "noise" (discarded)'
+      TabOrder = 1
+      OnClick = btnNoisyTagClick
+    end
+    object btnSensitiveData: TButton
+      Left = 462
+      Top = 26
+      Width = 210
+      Height = 33
+      Caption = 'Card Number (key removed)'
+      TabOrder = 2
+      OnClick = btnSensitiveDataClick
+    end
+  end
   object btnClearLog: TButton
     Left = 632
-    Top = 445
+    Top = 521
     Width = 64
     Height = 25
     Caption = 'Clear'
@@ -253,7 +288,7 @@ object MainForm: TMainForm
   end
   object Memo1: TMemo
     Left = 8
-    Top = 476
+    Top = 552
     Width = 688
     Height = 160
     Anchors = [akLeft, akTop, akRight, akBottom]
